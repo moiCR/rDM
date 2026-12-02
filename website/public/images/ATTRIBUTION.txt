@@ -8,3 +8,8 @@ Platform and browser icons
 Source: https://github.com/devicons/devicon
 License: MIT, included in DEVICON-LICENSE
 Brand names and logos remain the property of their respective owners.
+
+Microsoft Edge icon
+Source: https://github.com/alrra/browser-logos
+License: MIT
+Brand names and logos remain the property of their respective owners.

@@ -13,6 +13,7 @@ export const applications = [
 export const extensions = [
   { label: 'Chrome', icon: 'chrome', detail: 'Download ZIP', href: `${releasePage}/download/rdm-chrome.zip` },
   { label: 'Firefox', icon: 'firefox', detail: 'Get on Mozilla Add-ons', href: 'https://addons.mozilla.org/es-ES/firefox/addon/rust-download-manager/' },
+  { label: 'Edge', icon: 'edge', detail: 'Get on Edge Add-ons', href: 'https://microsoftedge.microsoft.com/addons/detail/rdm-integraci%C3%B3n-del-ges/hejgcgobendmpnddncpcjgjbgjaopcib' },
 ] as const;
 
 export const assetPatterns: Record<string, RegExp> = {
