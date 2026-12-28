@@ -24,10 +24,27 @@ interface DownloadOptions {
   url: string;
   filename?: string | null;
   referer?: string | null;
+  cookies?: string | null;
   videoSize?: number | null;
   audioUrl?: string | null;
   audioSize?: number | null;
   mp3Bitrate?: number | null;
+}
+
+async function getCookiesForUrl(url: string): Promise<string | null> {
+  if (!chrome.cookies?.getAll) {
+    return null;
+  }
+  try {
+    const cookies = await chrome.cookies.getAll({ url });
+    const header = cookies
+      .filter((cookie) => Boolean(cookie.name))
+      .map((cookie) => `${cookie.name}=${cookie.value}`)
+      .join("; ");
+    return header.length > 0 ? header : null;
+  } catch {
+    return null;
+  }
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -93,6 +110,7 @@ async function sendDownloadToRdm(options: DownloadOptions): Promise<{
   error?: string;
 }> {
   const settings = await refreshSettingsCache();
+  const cookies = options.cookies ?? (await getCookiesForUrl(options.url));
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 4000);
@@ -105,6 +123,7 @@ async function sendDownloadToRdm(options: DownloadOptions): Promise<{
         url: options.url,
         filename: options.filename || null,
         referer: options.referer || null,
+        cookies: cookies || null,
         video_size: options.videoSize || null,
         audio_url: options.audioUrl || null,
         audio_size: options.audioSize || null,

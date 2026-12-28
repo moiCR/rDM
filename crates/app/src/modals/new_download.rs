@@ -195,7 +195,13 @@ impl DownloadForm {
         let speed_limit = cx.new(|cx| InputState::new(window, cx));
         let checksum = cx.new(|cx| InputState::new(window, cx));
         let headers = cx.new(|cx| TextareaState::new(window, cx));
-        let cookies = cx.new(|cx| InputState::new(window, cx));
+        let cookies = cx.new(|cx| {
+            let mut input = InputState::new(window, cx);
+            if let Some(cookies) = item.as_ref().and_then(|item| item.cookies.as_deref()) {
+                input.set_value(cookies.to_string(), window, cx);
+            }
+            input
+        });
         let mut subscriptions = vec![
             cx.observe_global_in::<Lang>(window, |this, window, cx| {
                 let url = cx.lang().get("new_download.url_placeholder");

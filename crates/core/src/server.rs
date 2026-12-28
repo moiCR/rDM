@@ -16,6 +16,7 @@ pub struct InterceptedDownload {
     pub content_type: Option<String>,
     pub supports_ranges: bool,
     pub referer: Option<String>,
+    pub cookies: Option<String>,
     pub connections: usize,
     pub download_dir: PathBuf,
     pub post_process: Option<PostProcessAction>,
@@ -26,6 +27,8 @@ pub struct ExtensionDownloadRequest {
     pub url: String,
     pub filename: Option<String>,
     pub referer: Option<String>,
+    #[serde(default)]
+    pub cookies: Option<String>,
     pub connections: Option<usize>,
     pub video_size: Option<u64>,
     pub audio_url: Option<String>,
@@ -174,9 +177,15 @@ async fn handle_connection(mut stream: TcpStream, core: Arc<Core>) -> Result<(),
                 return Ok(());
             }
 
+            let validated_cookies = sanitize_cookies(download_req.cookies.as_deref());
             let probe_result = core
                 .engine()
-                .probe(&trimmed_url, download_req.referer.as_deref())
+                .probe_with_headers(
+                    &trimmed_url,
+                    download_req.referer.as_deref(),
+                    &[],
+                    validated_cookies.as_deref(),
+                )
                 .await;
 
             let requested_name = download_req
@@ -254,6 +263,7 @@ async fn handle_connection(mut stream: TcpStream, core: Arc<Core>) -> Result<(),
                 content_type,
                 supports_ranges,
                 referer: download_req.referer,
+                cookies: validated_cookies,
                 connections,
                 download_dir: cfg.download_dir,
                 post_process: final_post_process,
@@ -283,6 +293,14 @@ async fn handle_connection(mut stream: TcpStream, core: Arc<Core>) -> Result<(),
     }
 
     Ok(())
+}
+
+fn sanitize_cookies(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|byte| byte < 32 || byte == 127) {
+        return None;
+    }
+    Some(trimmed.to_owned())
 }
 
 fn fallback_filename_from_url(url_str: &str) -> String {
@@ -440,6 +458,104 @@ mod tests {
         assert_eq!(req.url, "https://example.com/file.zip");
         assert_eq!(req.filename, Some("custom.zip".to_string()));
         assert_eq!(req.referer, Some("https://example.com".to_string()));
+        assert_eq!(req.cookies, None);
+
+        let json_with_cookies =
+            r#"{"url":"https://example.com/file.zip","cookies":"session=abc; theme=dark"}"#;
+        let req_with_cookies: ExtensionDownloadRequest =
+            serde_json::from_str(json_with_cookies).expect("deserialization with cookies");
+        assert_eq!(
+            req_with_cookies.cookies.as_deref(),
+            Some("session=abc; theme=dark")
+        );
+    }
+
+    #[test]
+    fn test_sanitize_cookies_rejects_empty_and_control_bytes() {
+        assert_eq!(sanitize_cookies(None), None);
+        assert_eq!(sanitize_cookies(Some("   ")), None);
+        assert_eq!(sanitize_cookies(Some("a=b\r\nX-Evil: 1")), None);
+        assert_eq!(sanitize_cookies(Some("a=b\x7f")), None);
+        assert_eq!(
+            sanitize_cookies(Some("  session=abc  ")),
+            Some("session=abc".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn test_download_endpoint_forwards_cookies_to_probe_and_event() {
+        let file_listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock file server");
+        let file_addr = file_listener.local_addr().expect("file server addr");
+        let file_task = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut sock, _)) = file_listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                let has_cookie = req.contains("cookie: session=abc");
+                let response = if has_cookie {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 1024\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n"
+                };
+                let _ = sock.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let core = Arc::new(Core::new().expect("create core"));
+        let mut rx = core.subscribe_intercepted();
+
+        let ipc_listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ipc listener");
+        let ipc_addr = ipc_listener.local_addr().expect("ipc addr");
+        let core_srv = Arc::clone(&core);
+        let ipc_task = tokio::spawn(async move {
+            if let Ok((stream, _)) = ipc_listener.accept().await {
+                let _ = handle_connection(stream, core_srv).await;
+            }
+        });
+
+        let payload = serde_json::json!({
+            "url": format!("http://{file_addr}/download/123"),
+            "filename": "archive.zip",
+            "cookies": "session=abc"
+        })
+        .to_string();
+        let http_req = format!(
+            "POST /api/v1/download HTTP/1.1\r\nHost: {ipc_addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        );
+        let mut client = TcpStream::connect(ipc_addr).await.expect("connect ipc");
+        client
+            .write_all(http_req.as_bytes())
+            .await
+            .expect("write ipc req");
+        let mut resp_buf = Vec::new();
+        client
+            .read_to_end(&mut resp_buf)
+            .await
+            .expect("read ipc resp");
+        let resp_str = String::from_utf8_lossy(&resp_buf);
+        assert!(
+            resp_str.contains("200 OK"),
+            "unexpected response: {resp_str}"
+        );
+
+        let intercepted = rx.recv().await.expect("receive intercepted event");
+        assert_eq!(intercepted.cookies.as_deref(), Some("session=abc"));
+        assert_eq!(intercepted.total_size, 1024);
+        assert_eq!(
+            intercepted.content_type.as_deref(),
+            Some("application/octet-stream")
+        );
+
+        ipc_task.abort();
+        file_task.abort();
     }
 
     #[test]

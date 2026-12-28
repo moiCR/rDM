@@ -3,69 +3,81 @@ function resolveLanguage(value) {
   return value === "es" ? "es" : "en";
 }
 var translations = {
-  en: {
-    settings: "Settings",
-    save: "Save",
-    saved: "Saved",
-    detectedVideo: "Video detected",
-    analyzing: "Checking available qualities...",
-    video: "Video MP4",
-    audio: "Audio MP3",
-    sent: "Sent",
-    error: "Error",
-    download: "Download",
-    noVideos: "No videos detected in this tab.",
-    connected: "Connected",
-    disconnected: "Disconnected",
-    back: "Back to qualities",
-    intercept: "Intercept downloads",
-    interceptDescription: "Automatically capture browser downloads",
-    notifications: "Notifications",
-    notificationsDescription: "Notify when a download starts",
-    port: "Connection port",
-    portDescription: "Local rDM server",
-    language: "Language",
-    downloadWith: "Download with rDM",
-    captured: "Download captured:",
-    file: "file",
-    unavailable: "rDM unavailable",
-    connectionError: "Could not connect to rDM. Is the app running?",
-    extensionName: "rDM - Download Manager Integration",
-    extensionDescription: "Official rDM integration to capture and accelerate browser downloads."
+  "en": {
+    "settings": "Settings",
+    "save": "Save",
+    "saved": "Saved",
+    "detectedVideo": "Video detected",
+    "analyzing": "Checking available qualities...",
+    "video": "Video MP4",
+    "audio": "Audio MP3",
+    "sent": "Sent",
+    "error": "Error",
+    "download": "Download",
+    "noVideos": "No videos detected in this tab.",
+    "connected": "Connected",
+    "disconnected": "Disconnected",
+    "back": "Back to qualities",
+    "intercept": "Intercept downloads",
+    "interceptDescription": "Automatically capture browser downloads",
+    "notifications": "Notifications",
+    "notificationsDescription": "Notify when a download starts",
+    "port": "Connection port",
+    "portDescription": "Local rDM server",
+    "language": "Language",
+    "downloadWith": "Download with rDM",
+    "captured": "Download captured:",
+    "file": "file",
+    "unavailable": "rDM unavailable",
+    "connectionError": "Could not connect to rDM. Is the app running?",
+    "extensionName": "rDM - Download Manager Integration",
+    "extensionDescription": "Official rDM integration to capture and accelerate browser downloads."
   },
-  es: {
-    settings: "Ajustes",
-    save: "Guardar",
-    saved: "Guardado",
-    detectedVideo: "Video detectado",
-    analyzing: "Analizando calidades disponibles...",
-    video: "Video MP4",
-    audio: "Audio MP3",
-    sent: "Enviado",
-    error: "Error",
-    download: "Descargar",
-    noVideos: "No se detectaron videos en esta pestaña.",
-    connected: "Conectado",
-    disconnected: "Desconectado",
-    back: "Volver a calidades",
-    intercept: "Interceptar descargas",
-    interceptDescription: "Captura automática del navegador",
-    notifications: "Notificaciones",
-    notificationsDescription: "Avisar al iniciar descarga",
-    port: "Puerto de enlace",
-    portDescription: "Servidor local de rDM",
-    language: "Idioma",
-    downloadWith: "Descargar con rDM",
-    captured: "Descarga capturada:",
-    file: "archivo",
-    unavailable: "rDM no disponible",
-    connectionError: "No se pudo conectar con rDM. ¿Está la aplicación abierta?",
-    extensionName: "rDM - Integración del gestor de descargas",
-    extensionDescription: "Integración oficial de rDM para interceptar y acelerar descargas desde el navegador."
+  "es": {
+    "settings": "Ajustes",
+    "save": "Guardar",
+    "saved": "Guardado",
+    "detectedVideo": "Video detectado",
+    "analyzing": "Analizando calidades disponibles...",
+    "video": "Video MP4",
+    "audio": "Audio MP3",
+    "sent": "Enviado",
+    "error": "Error",
+    "download": "Descargar",
+    "noVideos": "No se detectaron videos en esta pestaña.",
+    "connected": "Conectado",
+    "disconnected": "Desconectado",
+    "back": "Volver a calidades",
+    "intercept": "Interceptar descargas",
+    "interceptDescription": "Captura automática del navegador",
+    "notifications": "Notificaciones",
+    "notificationsDescription": "Avisar al iniciar descarga",
+    "port": "Puerto de enlace",
+    "portDescription": "Servidor local de rDM",
+    "language": "Idioma",
+    "downloadWith": "Descargar con rDM",
+    "captured": "Descarga capturada:",
+    "file": "archivo",
+    "unavailable": "rDM no disponible",
+    "connectionError": "No se pudo conectar con rDM. ¿Está la aplicación abierta?",
+    "extensionName": "rDM - Integración del gestor de descargas",
+    "extensionDescription": "Integración oficial de rDM para interceptar y acelerar descargas desde el navegador."
   }
 };
 
 // src/background.ts
+async function getCookiesForUrl(url) {
+  if (!chrome.cookies?.getAll) {
+    return null;
+  }
+  try {
+    const cookies = await chrome.cookies.getAll({ url });
+    const header = cookies.filter((cookie) => Boolean(cookie.name)).map((cookie) => `${cookie.name}=${cookie.value}`).join("; ");
+    return header.length > 0 ? header : null;
+  } catch {
+    return null;
+  }
+}
 var DEFAULT_SETTINGS = {
   language: "en",
   interceptDownloads: true,
@@ -119,6 +131,7 @@ async function pingServer(settings) {
 }
 async function sendDownloadToRdm(options) {
   const settings = await refreshSettingsCache();
+  const cookies = options.cookies ?? await getCookiesForUrl(options.url);
   try {
     const controller = new AbortController;
     const timeoutId = setTimeout(() => controller.abort(), 4000);
@@ -131,6 +144,7 @@ async function sendDownloadToRdm(options) {
         url: options.url,
         filename: options.filename || null,
         referer: options.referer || null,
+        cookies: cookies || null,
         video_size: options.videoSize || null,
         audio_url: options.audioUrl || null,
         audio_size: options.audioSize || null,
