@@ -23,7 +23,10 @@ jobs:
             pkg-config \
             clang \
             cmake \
+            dbus-daemon \
+            desktop-file-utils \
             libdbus-1-dev \
+            libglib2.0-bin \
             libxkbcommon-dev \
             libxkbcommon-x11-dev \
             libxcb1-dev \

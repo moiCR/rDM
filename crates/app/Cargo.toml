@@ -62,7 +62,7 @@ gpui-pages = { git = "https://github.com/moiCR/gpui-pages", default-features = f
 product-name = "rDM"
 identifier = "com.moicr.rdm"
 description = "High-performance desktop download manager"
-category = "Network"
+category = "Utility"
 icons = ["assets/branding/icon.ico", "assets/branding/icon.png"]
 out-dir = "../../dist"
 
