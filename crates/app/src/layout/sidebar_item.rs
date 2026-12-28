@@ -10,7 +10,7 @@ use crate::{
         transition::{InteractionTransition, InteractiveState, lerp_f32, lerp_hsla},
     },
     lang::ActiveLang,
-    modals::SettingsModalState,
+    modals::{SettingsModal, SettingsTab},
     state::CoreContext,
     theme::ActiveTheme,
 };
@@ -63,10 +63,7 @@ impl NavigationItem {
     }
 
     pub(super) fn active(window: &Window, cx: &App) -> Option<Self> {
-        if cx
-            .try_global::<SettingsModalState>()
-            .is_some_and(|state| state.open)
-        {
+        if SettingsModal::is_open(cx) {
             return Some(Self::Settings);
         }
 
@@ -81,11 +78,7 @@ impl NavigationItem {
 
     pub(super) fn activate(self, window: &mut Window, cx: &mut App) {
         let Some(path) = self.path() else {
-            cx.set_global(SettingsModalState {
-                open: true,
-                ..Default::default()
-            });
-            window.refresh();
+            SettingsModal::open(SettingsTab::default(), window, cx);
             return;
         };
 

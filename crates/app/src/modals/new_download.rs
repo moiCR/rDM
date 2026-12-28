@@ -6,21 +6,29 @@ use rdm_core::{InterceptedDownload, task::PostProcessAction};
 use uuid::Uuid;
 
 use crate::{
+    components::{
+        IconButton,
+        morph_component::{Morph, MorphHandle, MorphPlacement, MorphSurface},
+    },
     lang::{ActiveLang, Lang},
     state::{CoreContext, DownloadRequest},
+    theme::ActiveTheme,
 };
 
 mod widgets;
 
 #[derive(Default)]
 pub struct NewDownloadModalState {
-    form: Option<Entity<DownloadForm>>,
+    morph: Option<WeakEntity<Morph>>,
+    active_item: Option<InterceptedDownload>,
+    active_form: Option<WeakEntity<DownloadForm>>,
     pending: VecDeque<InterceptedDownload>,
 }
 
 impl Global for NewDownloadModalState {}
 
 struct DownloadForm {
+    morph: MorphHandle,
     url: Entity<TextareaState>,
     file_name: Entity<InputState>,
     connections: Entity<InputState>,
@@ -33,7 +41,6 @@ struct DownloadForm {
     referer: Option<String>,
     post_process: Option<PostProcessAction>,
     advanced: bool,
-    closing: bool,
     submitting: bool,
     error: Option<String>,
     created_task: Option<Uuid>,
@@ -162,7 +169,12 @@ fn parse_network_options(
 }
 
 impl DownloadForm {
-    fn new(item: Option<InterceptedDownload>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        item: Option<InterceptedDownload>,
+        morph: MorphHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let config = cx.core().config().config();
         let url = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx)
@@ -245,6 +257,7 @@ impl DownloadForm {
             }
         }));
         Self {
+            morph,
             speed_limit,
             checksum,
             headers,
@@ -259,7 +272,6 @@ impl DownloadForm {
             referer: item.as_ref().and_then(|item| item.referer.clone()),
             post_process: item.and_then(|item| item.post_process),
             advanced: false,
-            closing: false,
             submitting: false,
             error: None,
             created_task: None,
@@ -271,38 +283,15 @@ impl DownloadForm {
         }
     }
 
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.submitting || self.closing {
+    fn close(&mut self, cx: &mut Context<Self>) {
+        if self.submitting {
             return;
         }
-        self.closing = true;
-        cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(600))
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| this.finish_close(window, cx));
-        })
-        .detach();
-    }
-
-    fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = cx
-            .try_global::<NewDownloadModalState>()
-            .and_then(|state| state.pending.front().cloned());
-        cx.update_global::<NewDownloadModalState, _>(|state, _| {
-            state.form = None;
-            state.pending.pop_front();
-        });
-        window.blur(cx);
-        if let Some(item) = next {
-            NewDownloadModal::open(Some(item), window, cx);
-        }
-        window.refresh();
+        self.morph.close(cx);
     }
 
     fn probe_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.probing_media || self.submitting || self.closing {
+        if self.probing_media || self.submitting {
             return;
         }
         let url_text = self.url.read(cx).value().to_string();
@@ -376,7 +365,7 @@ impl DownloadForm {
     }
 
     fn choose_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.submitting || self.created_task.is_some() || self.closing {
+        if self.submitting || self.created_task.is_some() {
             return;
         }
         let prompt = cx.prompt_for_paths(PathPromptOptions {
@@ -402,7 +391,7 @@ impl DownloadForm {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.submitting || self.closing {
+        if self.submitting {
             return;
         }
         let url_text = self.url.read(cx).value().to_string();
@@ -428,6 +417,7 @@ impl DownloadForm {
         };
         self.submitting = true;
         self.error = None;
+        self.morph.set_dismissible(false, cx);
         let request = DownloadRequest {
             url: url.to_owned(),
             output_path: Some(if name.is_empty() {
@@ -449,13 +439,14 @@ impl DownloadForm {
         cx.notify();
         cx.spawn_in(window, async move |entity, cx| {
             let result = task.await;
-            let _ = entity.update_in(cx, |this, window, cx| {
+            let _ = entity.update_in(cx, |this, _window, cx| {
                 this.submitting = false;
                 this.created_task = result.task_id;
                 this.error = result.error;
                 if this.error.is_none() {
-                    this.close(window, cx);
+                    this.morph.close_fade(cx);
                 } else {
+                    this.morph.set_dismissible(true, cx);
                     cx.notify();
                 }
             });
@@ -464,50 +455,94 @@ impl DownloadForm {
     }
 }
 
-#[derive(IntoElement)]
 pub struct NewDownloadModal;
 
 impl NewDownloadModal {
-    pub fn new() -> Self {
-        Self
+    pub fn create_morph(cx: &mut App) -> Entity<Morph> {
+        let morph = cx.new(|_| {
+            Morph::new("new-download-morph")
+                .from(|_, _window, cx| {
+                    IconButton::new("btn-new-download", "icons/plus.svg")
+                        .rounded(px(24.0))
+                        .tooltip(cx.lang().get("titlebar.new_download"))
+                        .shortcut("Ctrl+N")
+                        .on_click(|_, window, cx| NewDownloadModal::open(None, window, cx))
+                        .into_any_element()
+                })
+                .from_surface(|cx| MorphSurface::circle(cx.theme().bg_hover(), 30.0))
+                .to(|handle, window, cx| {
+                    let item = cx
+                        .try_global::<NewDownloadModalState>()
+                        .and_then(|state| state.active_item.clone());
+                    if cx.has_global::<NewDownloadModalState>() {
+                        cx.update_global::<NewDownloadModalState, _>(|state, _| {
+                            state.active_item = None;
+                        });
+                    }
+                    let form = cx.new(|cx| DownloadForm::new(item, handle, window, cx));
+                    if cx.has_global::<NewDownloadModalState>() {
+                        cx.update_global::<NewDownloadModalState, _>(|state, _| {
+                            state.active_form = Some(form.downgrade());
+                        });
+                    }
+                    form.into()
+                })
+                .to_surface(MorphSurface::rdm_modal)
+                .placement(MorphPlacement::Center)
+                .on_close(Self::on_morph_closed)
+        });
+        if cx.try_global::<NewDownloadModalState>().is_none() {
+            cx.set_global(NewDownloadModalState::default());
+        }
+        cx.update_global::<NewDownloadModalState, _>(|state, _| {
+            state.morph = Some(morph.downgrade());
+        });
+        morph
+    }
+
+    fn on_morph_closed(window: &mut Window, cx: &mut App) {
+        if !cx.has_global::<NewDownloadModalState>() {
+            return;
+        }
+        let next = cx.update_global::<NewDownloadModalState, _>(|state, _| {
+            state.active_form = None;
+            state.active_item = None;
+            state.pending.pop_front()
+        });
+        if let Some(item) = next {
+            Self::open(Some(item), window, cx);
+        }
     }
 
     pub fn open(item: Option<InterceptedDownload>, window: &mut Window, cx: &mut App) {
-        if let Some(form) = cx
-            .try_global::<NewDownloadModalState>()
-            .and_then(|state| state.form.clone())
-        {
+        if cx.try_global::<NewDownloadModalState>().is_none() {
+            cx.set_global(NewDownloadModalState::default());
+        }
+        let (morph, active_form) = {
+            let state = cx.global::<NewDownloadModalState>();
+            (
+                state.morph.as_ref().and_then(WeakEntity::upgrade),
+                state.active_form.as_ref().and_then(WeakEntity::upgrade),
+            )
+        };
+        let Some(morph) = morph else {
+            return;
+        };
+        if morph.read(cx).is_open() {
             if let Some(item) = item {
                 cx.update_global::<NewDownloadModalState, _>(|state, _| {
-                    state.pending.push_back(item)
+                    state.pending.push_back(item);
                 });
-            } else {
+            } else if let Some(form) = active_form {
                 let input = form.read(cx).url.clone();
                 input.update(cx, |input, cx| input.focus(window, cx));
             }
             return;
         }
-        let form = cx.new(|cx| DownloadForm::new(item, window, cx));
-        if cx.try_global::<NewDownloadModalState>().is_none() {
-            cx.set_global(NewDownloadModalState::default());
-        }
-        cx.update_global::<NewDownloadModalState, _>(|state, _| state.form = Some(form));
-        window.refresh();
-    }
-}
-
-impl Default for NewDownloadModal {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl RenderOnce for NewDownloadModal {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        div().absolute().inset_0().size_full().children(
-            cx.try_global::<NewDownloadModalState>()
-                .and_then(|state| state.form.clone()),
-        )
+        cx.update_global::<NewDownloadModalState, _>(|state, _| {
+            state.active_item = item;
+        });
+        morph.update(cx, |m, cx| m.open(window, cx));
     }
 }
 

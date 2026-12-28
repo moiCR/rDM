@@ -7,7 +7,7 @@ use crate::{
     components::Input,
     lang::ActiveLang,
     layout::toggle_sidebar,
-    modals::{DownloadInspectorModal, NewDownloadModal, SettingsModalState, SettingsTab},
+    modals::{DownloadInspectorModal, NewDownloadModal, SettingsModal, SettingsTab},
     state::CoreContext,
     theme::{ActiveTheme, ThemeManager},
 };
@@ -300,8 +300,7 @@ impl CommandPaletteForm {
                 DownloadInspectorModal::open(task_id, window, cx);
             }
             PaletteAction::OpenSettings(tab) => {
-                cx.set_global(SettingsModalState { open: true, tab });
-                window.refresh();
+                SettingsModal::open(tab, window, cx);
             }
             PaletteAction::NewDownload => {
                 NewDownloadModal::open(None, window, cx);

@@ -4,7 +4,7 @@ use gpui_pages::PageManager;
 use crate::{
     components::{UpdateBanner, fade_reveal},
     layout::sidebar_item::{NavigationItem, SidebarItem},
-    modals::SettingsModalState,
+    modals::SettingsModal,
     theme::ActiveTheme,
 };
 
@@ -154,9 +154,7 @@ impl RenderOnce for Dock {
         let focus = dock_state.focus.clone();
         let keyboard_inside =
             window.last_input_was_keyboard() && focus.contains_focused(window, cx);
-        let settings_open = cx
-            .try_global::<SettingsModalState>()
-            .is_some_and(|state| state.open);
+        let settings_open = SettingsModal::is_open(cx);
         let revealed = window.is_window_active()
             && !settings_open
             && (dock_state.pointer_inside || keyboard_inside);

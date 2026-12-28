@@ -11,7 +11,9 @@ use std::{path::PathBuf, sync::Arc};
 
 use crate::{
     components::{
-        ActionTooltip, Button, ButtonVariants, IconButton, Input, InputState, Modal, ProgressBar,
+        ActionTooltip, Button, ButtonVariants, IconButton, Input, InputState, ProgressBar, Select,
+        SelectOption,
+        morph_component::{Morph, MorphHandle, MorphPlacement, MorphSurface},
     },
     lang::{ActiveLang, Lang},
     layout::NavigationStyle,
@@ -27,10 +29,11 @@ pub enum SettingsTab {
     Advanced,
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 pub struct SettingsModalState {
     pub open: bool,
     pub tab: SettingsTab,
+    pub morph: Option<WeakEntity<Morph>>,
 }
 
 impl Global for SettingsModalState {}
@@ -184,12 +187,49 @@ impl SettingsFormState {
     }
 }
 
-#[derive(IntoElement)]
 pub struct SettingsModal;
 
 impl SettingsModal {
-    pub fn new() -> Self {
-        Self
+    pub fn create_morph(cx: &mut App) -> Entity<Morph> {
+        let morph = cx.new(|_| {
+            Morph::new("settings-modal-morph")
+                .to(|handle, _, cx| cx.new(|cx| SettingsModalView::new(handle, cx)).into())
+                .to_surface(MorphSurface::rdm_modal)
+                .placement(MorphPlacement::Center)
+                .on_close(|_, cx| {
+                    if cx.has_global::<SettingsModalState>() {
+                        cx.update_global::<SettingsModalState, _>(|state, _| {
+                            state.open = false;
+                        });
+                    }
+                })
+        });
+        cx.set_global(SettingsModalState {
+            open: false,
+            tab: SettingsTab::default(),
+            morph: Some(morph.downgrade()),
+        });
+        morph
+    }
+
+    pub fn open(tab: SettingsTab, window: &mut Window, cx: &mut App) {
+        if !cx.has_global::<SettingsModalState>() {
+            return;
+        }
+        let morph = cx.update_global::<SettingsModalState, _>(|state, _| {
+            state.open = true;
+            state.tab = tab;
+            state.morph.as_ref().and_then(WeakEntity::upgrade)
+        });
+        if let Some(morph) = morph {
+            morph.update(cx, |m, cx| m.open(window, cx));
+        }
+        window.refresh();
+    }
+
+    pub fn is_open(cx: &App) -> bool {
+        cx.try_global::<SettingsModalState>()
+            .is_some_and(|state| state.open)
     }
 
     #[cfg(any(windows, target_os = "linux"))]
@@ -213,17 +253,67 @@ impl SettingsModal {
     }
 }
 
-impl Default for SettingsModal {
-    fn default() -> Self {
-        Self::new()
+struct SettingsModalView {
+    morph: MorphHandle,
+    form_state: Entity<SettingsFormState>,
+    language_select: Entity<Select>,
+    _lang_sub: Subscription,
+}
+
+impl SettingsModalView {
+    fn new(morph: MorphHandle, cx: &mut Context<Self>) -> Self {
+        let config_manager = cx.core().config().clone();
+        let current_ui_cfg = config_manager.ui_config();
+        let form_state = cx.new(|_| SettingsFormState::from_ui_config(&current_ui_cfg));
+        let options: Vec<SelectOption> = cx
+            .lang()
+            .languages()
+            .map(|(code, name)| SelectOption::new(code.to_owned(), name.to_owned()))
+            .collect();
+        let selected_lang = cx.lang().code().to_owned();
+        let form_for_lang = form_state.clone();
+        let config_for_lang = config_manager.clone();
+        let language_select = cx.new(|cx| {
+            Select::new("settings-language-select", options, cx)
+                .selected(selected_lang)
+                .min_menu_width(140.0)
+                .on_change(move |value, _window, cx| {
+                    SettingsModal::change_language(
+                        value.as_ref(),
+                        form_for_lang.clone(),
+                        config_for_lang.clone(),
+                        cx,
+                    );
+                })
+        });
+        let select_for_lang = language_select.clone();
+        let _lang_sub = cx.observe_global::<Lang>(move |_, cx| {
+            let code = SharedString::from(cx.lang().code().to_owned());
+            let opts: Vec<SelectOption> = cx
+                .lang()
+                .languages()
+                .map(|(code, name)| SelectOption::new(code.to_owned(), name.to_owned()))
+                .collect();
+            select_for_lang.update(cx, |sel, cx| {
+                sel.set_options(opts, cx);
+                sel.set_selected(Some(code), cx);
+            });
+            cx.notify();
+        });
+        Self {
+            morph,
+            form_state,
+            language_select,
+            _lang_sub,
+        }
     }
 }
 
-impl RenderOnce for SettingsModal {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+impl Render for SettingsModalView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let modal_state = cx
             .try_global::<SettingsModalState>()
-            .copied()
+            .cloned()
             .unwrap_or_default();
 
         let core = cx.core().clone();
@@ -231,10 +321,7 @@ impl RenderOnce for SettingsModal {
         let current_cfg = config_manager.config();
         let current_ui_cfg = config_manager.ui_config();
 
-        let form_state = window.use_keyed_state("settings-form-state", cx, |_, _| {
-            SettingsFormState::from_ui_config(&current_ui_cfg)
-        });
-
+        let form_state = self.form_state.clone();
         let form = form_state.read(cx).clone();
 
         let cfg_for_inputs = config_manager.clone();
@@ -388,7 +475,6 @@ impl RenderOnce for SettingsModal {
             primary: theme.primary(),
         };
         let viewport = window.viewport_size();
-        let is_open = modal_state.open;
         let tab_index = modal_state.tab as usize;
         let scroll_handle = window
             .use_keyed_state(("settings-scroll-handle", tab_index), cx, |_, _| {
@@ -399,17 +485,20 @@ impl RenderOnce for SettingsModal {
         let inputs = inputs_state.read(cx);
 
         let content = match modal_state.tab {
-            SettingsTab::Downloads => Self::render_downloads(inputs, palette, &config_manager, cx),
-            SettingsTab::Appearance => Self::render_appearance(
+            SettingsTab::Downloads => {
+                SettingsModal::render_downloads(inputs, palette, &config_manager, cx)
+            }
+            SettingsTab::Appearance => SettingsModal::render_appearance(
                 &form.theme,
                 NavigationStyle::from_key(&current_ui_cfg.sidebar_style),
                 &form.accent_color,
                 form_state,
+                self.language_select.clone(),
                 palette,
                 config_manager,
                 cx,
             ),
-            SettingsTab::Advanced => Self::render_advanced(
+            SettingsTab::Advanced => SettingsModal::render_advanced(
                 inputs,
                 palette,
                 &config_manager,
@@ -418,48 +507,52 @@ impl RenderOnce for SettingsModal {
             ),
         };
 
+        let width = (viewport.width - px(48.0)).clamp(px(320.0), px(580.0));
+        let height = (viewport.height - px(48.0)).clamp(px(280.0), px(460.0));
+
         div()
-            .id("settings-modal-root")
-            .absolute()
-            .inset_0()
-            .size_full()
-            .capture_key_down(move |event: &KeyDownEvent, window, cx| {
-                if is_open && event.keystroke.key == "escape" {
-                    Self::close(window, cx);
-                    cx.stop_propagation();
-                }
-            })
+            .id("settings-modal-view")
+            .w(width)
+            .h(height)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(SettingsModal::render_header(
+                modal_state.tab,
+                palette,
+                self.morph.clone(),
+                cx,
+            ))
             .child(
-                Modal::new("settings-modal")
-                    .open(is_open)
-                    .compact()
-                    .width((viewport.width - px(32.0)).clamp(px(0.0), px(580.0)))
-                    .max_height((viewport.height - px(32.0)).clamp(px(0.0), px(460.0)))
-                    .header(Self::render_header(modal_state.tab, palette, cx))
-                    .on_close(Self::close)
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .pt_1()
                     .child(
                         div()
-                            .relative()
-                            .flex_1()
-                            .min_h_0()
-                            .pt_1()
-                            .child(
-                                div()
-                                    .id(("settings-content", tab_index))
-                                    .size_full()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&scroll_handle)
-                                    .pr_2()
-                                    .child(content),
-                            )
-                            .child(Scrollbar::vertical(&scroll_handle).mode(ScrollbarMode::Always)),
-                    ),
+                            .id(("settings-content", tab_index))
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll_handle)
+                            .pr_2()
+                            .child(content),
+                    )
+                    .child(Scrollbar::vertical(&scroll_handle).mode(ScrollbarMode::Always)),
             )
     }
 }
 
 impl SettingsModal {
-    fn render_header(tab: SettingsTab, palette: ModalPalette, cx: &App) -> impl IntoElement {
+    fn render_header(
+        tab: SettingsTab,
+        palette: ModalPalette,
+        morph: MorphHandle,
+        cx: &App,
+    ) -> impl IntoElement {
         div()
             .flex()
             .flex_none()
@@ -510,10 +603,13 @@ impl SettingsModal {
                                 })
                                 .on_click(move |_, window, cx| {
                                     if !selected {
-                                        cx.set_global(SettingsModalState {
-                                            open: true,
-                                            tab: section,
-                                        });
+                                        if cx.has_global::<SettingsModalState>() {
+                                            cx.update_global::<SettingsModalState, _>(
+                                                |state, _| {
+                                                    state.tab = section;
+                                                },
+                                            );
+                                        }
                                         window.refresh();
                                     }
                                 })
@@ -529,18 +625,9 @@ impl SettingsModal {
                         .color(palette.text_muted)
                         .hover_bg(palette.surface_hover)
                         .tooltip(cx.lang().get("common.close"))
-                        .on_click(|_, window, cx| Self::close(window, cx)),
+                        .on_click(move |_, _, cx| morph.close(cx)),
                 ),
             )
-    }
-
-    fn close(window: &mut Window, cx: &mut App) {
-        let tab = cx
-            .try_global::<SettingsModalState>()
-            .map_or(SettingsTab::default(), |state| state.tab);
-        cx.set_global(SettingsModalState { open: false, tab });
-        window.blur(cx);
-        window.refresh();
     }
 
     fn card(palette: ModalPalette) -> Div {
@@ -1422,11 +1509,13 @@ impl SettingsModal {
         content
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_appearance(
         current_theme: &str,
         navigation_style: NavigationStyle,
         current_accent: &str,
         state: Entity<SettingsFormState>,
+        language_select: Entity<Select>,
         palette: ModalPalette,
         config: Arc<rdm_config::ConfigManager>,
         cx: &App,
@@ -1444,7 +1533,7 @@ impl SettingsModal {
                 Self::card(palette)
                     .child(Self::render_language(
                         state.clone(),
-                        config.clone(),
+                        language_select,
                         palette,
                         cx,
                     ))
@@ -1550,7 +1639,7 @@ impl SettingsModal {
 
     fn render_language(
         state: Entity<SettingsFormState>,
-        config: Arc<rdm_config::ConfigManager>,
+        language_select: Entity<Select>,
         palette: ModalPalette,
         cx: &App,
     ) -> Div {
@@ -1576,50 +1665,10 @@ impl SettingsModal {
                             .child(cx.lang().get("settings.language")),
                     )
                     .child(
-                        Self::segmented_track(palette).children(cx.lang().languages().map(
-                            |(code, name)| {
-                                let code = code.to_owned();
-                                let selected = cx.lang().code() == code;
-                                let state = state.clone();
-                                let config = config.clone();
-                                div()
-                                    .id(SharedString::from(format!("language-{code}")))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .h(px(28.0))
-                                    .px_3()
-                                    .rounded(px(20.0))
-                                    .text_xs()
-                                    .font_weight(if selected {
-                                        FontWeight::MEDIUM
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(if selected {
-                                        palette.text_color
-                                    } else {
-                                        palette.text_muted
-                                    })
-                                    .when(selected, |el| el.bg(palette.surface_hover))
-                                    .when(!pending, |el| {
-                                        el.cursor_pointer()
-                                            .when(!selected, |el| {
-                                                el.hover(move |s| s.text_color(palette.text_color))
-                                            })
-                                            .on_click(move |_, _, cx| {
-                                                Self::change_language(
-                                                    &code,
-                                                    state.clone(),
-                                                    config.clone(),
-                                                    cx,
-                                                )
-                                            })
-                                    })
-                                    .when(pending, |el| el.opacity(0.5))
-                                    .child(name.to_owned())
-                            },
-                        )),
+                        div()
+                            .w(px(156.0))
+                            .when(pending, |el| el.opacity(0.5))
+                            .child(language_select),
                     ),
             )
             .children(pending.then(|| {

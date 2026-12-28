@@ -19,6 +19,7 @@ use crate::{
 pub(crate) struct RootLayout {
     titlebar: Entity<TitleBar>,
     sidebar: Entity<Sidebar>,
+    settings_morph: Entity<Morph>,
     inspector_morph: Entity<Morph>,
 }
 
@@ -27,10 +28,12 @@ impl PageLayout for RootLayout {
         Toaster::init(cx);
         let titlebar = cx.new(TitleBar::new);
         let sidebar = cx.new(Sidebar::new);
+        let settings_morph = SettingsModal::create_morph(cx);
         let inspector_morph = DownloadInspectorModal::create_morph(cx);
         Self {
             titlebar,
             sidebar,
+            settings_morph,
             inspector_morph,
         }
     }
@@ -142,8 +145,7 @@ impl PageLayout for RootLayout {
                     ),
             )
             .children(dock.then_some(Dock))
-            .child(SettingsModal::new())
-            .child(NewDownloadModal::new())
+            .child(self.settings_morph.clone())
             .child(self.inspector_morph.clone())
             .child(CommandPaletteModal::new())
             .child(Toaster::new())

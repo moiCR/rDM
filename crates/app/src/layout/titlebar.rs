@@ -5,11 +5,12 @@ use gpui::{prelude::FluentBuilder as _, *};
 use crate::{
     components::{
         IconButton,
+        morph_component::Morph,
         transition::{InteractionTransition, InteractiveState, lerp_hsla},
     },
     lang::ActiveLang,
     layout::toggle_sidebar,
-    modals::{NewDownloadModal, SettingsModalState, SettingsTab},
+    modals::{NewDownloadModal, SettingsModal, SettingsTab},
     state::{CoreContext, UpdaterStatus},
     theme::ActiveTheme,
 };
@@ -22,6 +23,7 @@ const ANIM_DURATION: Duration = Duration::from_millis(140);
 
 pub struct TitleBar {
     show_sidebar_toggle: bool,
+    new_download_morph: Entity<Morph>,
     min_button: Entity<WindowControlButton>,
     max_button: Entity<WindowControlButton>,
     close_button: Entity<WindowControlButton>,
@@ -29,6 +31,7 @@ pub struct TitleBar {
 
 impl TitleBar {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let new_download_morph = NewDownloadModal::create_morph(cx);
         let min_button = cx.new(|_| {
             WindowControlButton::new(
                 "window-min",
@@ -67,6 +70,7 @@ impl TitleBar {
 
         Self {
             show_sidebar_toggle: true,
+            new_download_morph,
             min_button,
             max_button,
             close_button,
@@ -165,13 +169,7 @@ impl Render for TitleBar {
                             .shortcut("Ctrl+B")
                             .on_click(|_, window, cx| toggle_sidebar(window, cx))
                     }))
-                    .child(
-                        IconButton::new("btn-new-download", "icons/plus.svg")
-                            .rounded(px(24.0))
-                            .tooltip(cx.lang().get("titlebar.new_download"))
-                            .shortcut("Ctrl+N")
-                            .on_click(|_, window, cx| NewDownloadModal::open(None, window, cx)),
-                    ),
+                    .child(self.new_download_morph.clone()),
             )
             .child(
                 div()
@@ -245,11 +243,7 @@ impl Render for TitleBar {
                     .cursor_pointer()
                     .hover(move |s| s.bg(accent.opacity(0.25)))
                     .on_click(move |_event, window, cx| {
-                        cx.set_global(SettingsModalState {
-                            open: true,
-                            tab: SettingsTab::Advanced,
-                        });
-                        window.refresh();
+                        SettingsModal::open(SettingsTab::Advanced, window, cx);
                     })
                     .child(
                         svg()

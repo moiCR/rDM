@@ -11,7 +11,7 @@ use crate::{
         download_card::{download_card_surface, format_bytes, task_progress_percent},
     },
     lang::ActiveLang,
-    modals::SettingsModalState,
+    modals::{SettingsModal, SettingsTab},
     state::{CoreContext, DownloadHistory, TaskSnapshot},
     theme::{ActiveTheme, Theme},
 };
@@ -212,11 +212,7 @@ impl HomePage {
                                     .hover_bg(theme.surface_hover())
                                     .tooltip(cx.lang().get("dashboard.adjust_limit"))
                                     .on_click(|_, window, cx| {
-                                        cx.set_global(SettingsModalState {
-                                            open: true,
-                                            ..Default::default()
-                                        });
-                                        window.refresh();
+                                        SettingsModal::open(SettingsTab::default(), window, cx);
                                     }),
                             ),
                     ),

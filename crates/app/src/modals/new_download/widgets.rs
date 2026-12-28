@@ -8,7 +8,7 @@ use super::{
     DownloadForm, parse_network_options, validate_connections, validate_file_name, validate_url,
 };
 use crate::{
-    components::{Button, IconButton, Modal, input::themed_input},
+    components::{Button, IconButton, input::themed_input},
     lang::ActiveLang,
     theme::ActiveTheme,
 };
@@ -41,9 +41,9 @@ impl Render for DownloadForm {
             || name_error.is_some()
             || connections_error.is_some()
             || self.directory.as_os_str().is_empty();
-        let locked = self.submitting || self.created_task.is_some() || self.closing;
+        let locked = self.submitting || self.created_task.is_some();
         let viewport = window.viewport_size();
-        let form = cx.entity().downgrade();
+        let width = (viewport.width - px(48.0)).clamp(px(300.0), px(620.0));
         let advanced_animation =
             SpringAnimation::new(SpringConfig::new(300.0, 34.0, 1.0)).to(self.advanced);
         let advanced_height = px(224.0
@@ -62,35 +62,29 @@ impl Render for DownloadForm {
         };
 
         div()
-            .size_full()
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            .id("new-download-modal")
+            .w(width)
+            .max_h((viewport.height - px(48.0)).max(px(120.0)))
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
-                    this.close(window, cx);
+                    this.close(cx);
                     cx.stop_propagation();
                 }
             }))
             .child(
-                Modal::new("new-download-modal")
-                    .open(!self.closing)
-                    .compact()
-                    .fit_content()
-                    .width((viewport.width - px(32.0))
-.clamp(px(0.0), px(620.0)))
-                    .max_height((viewport.height - px(32.0))
-.max(px(0.0)))
-                    .header(div()
-.hidden())
-                    .on_close(move |window, cx| {
-                        let _ = form.update(cx, |this, cx| this.close(window, cx));
-                    })
-                    .child(
                         div()
                             .relative()
                             .min_h_0()
                             .child(
                                 div()
                                     .id("new-download-scroll")
-                                    .max_h((viewport.height - px(112.0))
+                                    .max_h((viewport.height - px(128.0))
 .max(px(0.0)))
                                     .overflow_y_scroll()
                                     .track_scroll(&self.scroll)
@@ -318,7 +312,7 @@ impl Render for DownloadForm {
                             .child(Scrollbar::vertical(&self.scroll)
 .mode(ScrollbarMode::Always)),
                     )
-                    .footer(
+            .child(
                         div()
 .flex()
 .flex_none()
@@ -329,14 +323,13 @@ impl Render for DownloadForm {
 .label(cx.lang().get("common.cancel"))
 .rounded(px(24.0))
                                 .disabled(self.submitting)
-                                .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))))
+                                .on_click(cx.listener(|this, _, _, cx| this.close(cx))))
                             .child(Button::new("new-download-submit")
                                 .label(if self.submitting { cx.lang().get("new_download.adding") } else if self.created_task.is_some() { cx.lang().get("common.retry") } else { cx.lang().get("new_download.download") })
                                 .primary()
 .rounded(px(24.0))
-.disabled(invalid || self.submitting || self.closing)
+.disabled(invalid || self.submitting)
                                 .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))),
-                    ),
-            )
+                    )
     }
 }
