@@ -190,6 +190,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     runtime.spawn(async move {
         let _ = rdm_core::server::run_server(core_server).await;
     });
+    runtime.spawn_blocking(rdm_core::updater::cleanup_stale_installers);
 
     let app = gpui_kit::application().with_assets(Assets::new());
 

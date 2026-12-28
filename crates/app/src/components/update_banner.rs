@@ -66,59 +66,73 @@ impl Render for UpdateBanner {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status = cx.tasks_model().read(cx).updater_status().clone();
 
-        let (version, title, subtitle, action_label, can_dismiss, is_busy) = match &status {
-            UpdaterStatus::Available(info) => {
-                if self.dismissed_version.as_deref() == Some(info.version.as_str()) {
-                    return Empty.into_any_element();
+        let (version, title, subtitle, action_label, is_relaunch, can_dismiss, is_busy) =
+            match &status {
+                UpdaterStatus::Available(pending) => {
+                    if self.dismissed_version.as_deref() == Some(pending.info.version.as_str()) {
+                        return Empty.into_any_element();
+                    }
+                    (
+                        pending.info.version.clone(),
+                        format!("rDM v{}", pending.info.version),
+                        cx.lang().get("updater.banner_available"),
+                        Some(cx.lang().get("updater.install")),
+                        false,
+                        true,
+                        false,
+                    )
                 }
-                (
+                UpdaterStatus::Downloading {
+                    info,
+                    downloaded_bytes,
+                    total_bytes,
+                } => {
+                    let pct = downloaded_bytes
+                        .saturating_mul(100)
+                        .checked_div(*total_bytes)
+                        .map_or(0, |v| v.min(100));
+                    (
+                        info.version.clone(),
+                        format!("rDM v{}", info.version),
+                        cx.lang().get_with(
+                            "updater.banner_downloading",
+                            &[("percent", &pct.to_string())],
+                        ),
+                        None,
+                        false,
+                        false,
+                        true,
+                    )
+                }
+                UpdaterStatus::Verifying { info } => (
                     info.version.clone(),
                     format!("rDM v{}", info.version),
-                    cx.lang().get("updater.banner_available"),
-                    Some(cx.lang().get("updater.install")),
-                    true,
-                    false,
-                )
-            }
-            UpdaterStatus::Downloading {
-                info,
-                downloaded_bytes,
-                total_bytes,
-            } => {
-                let pct = downloaded_bytes
-                    .saturating_mul(100)
-                    .checked_div(*total_bytes)
-                    .map_or(0, |v| v.min(100));
-                (
-                    info.version.clone(),
-                    format!("rDM v{}", info.version),
-                    cx.lang().get_with(
-                        "updater.banner_downloading",
-                        &[("percent", &pct.to_string())],
-                    ),
+                    cx.lang().get("updater.verifying"),
                     None,
                     false,
+                    false,
                     true,
-                )
-            }
-            UpdaterStatus::Verifying { info } => (
-                info.version.clone(),
-                format!("rDM v{}", info.version),
-                cx.lang().get("updater.verifying"),
-                None,
-                false,
-                true,
-            ),
-            UpdaterStatus::Installing { info } => (
-                info.version.clone(),
-                format!("rDM v{}", info.version),
-                cx.lang().get("updater.installing"),
-                None,
-                false,
-                true,
-            ),
-            _ => return Empty.into_any_element(),
-        };
+                ),
+                UpdaterStatus::Installing { info } => (
+                    info.version.clone(),
+                    format!("rDM v{}", info.version),
+                    cx.lang().get("updater.installing"),
+                    None,
+                    false,
+                    false,
+                    true,
+                ),
+                UpdaterStatus::ReadyToRestart { version } => (
+                    version.clone(),
+                    format!("rDM v{version}"),
+                    cx.lang().get("updater.banner_ready"),
+                    Some(cx.lang().get("updater.restart_app")),
+                    true,
+                    false,
+                    false,
+                ),
+                _ => return Empty.into_any_element(),
+            };
 
         let (_, next_action) = self.action_interaction.states();
         if self.action_prev.is_none() {
@@ -277,9 +291,13 @@ impl Render for UpdateBanner {
                         }
                     }),
                 )
-                .on_click(|_, _, cx| {
-                    let tasks = cx.tasks_model().clone();
-                    tasks.update(cx, |m, cx| m.install_update(cx));
+                .on_click(move |_, _, cx| {
+                    if is_relaunch {
+                        crate::state::relaunch_app(cx);
+                    } else {
+                        let tasks = cx.tasks_model().clone();
+                        tasks.update(cx, |m, cx| m.install_update(cx));
+                    }
                 })
                 .child(visual)
         });

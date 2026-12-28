@@ -1173,9 +1173,9 @@ impl SettingsModal {
                     UpdaterStatus::Idle => cx.lang().get("updater.idle"),
                     UpdaterStatus::Checking => cx.lang().get("updater.checking"),
                     UpdaterStatus::UpToDate => cx.lang().get("updater.up_to_date"),
-                    UpdaterStatus::Available(info) => cx
+                    UpdaterStatus::Available(pending) => cx
                         .lang()
-                        .get_with("updater.available", &[("version", &info.version)]),
+                        .get_with("updater.available", &[("version", &pending.info.version)]),
                     UpdaterStatus::Downloading {
                         downloaded_bytes,
                         total_bytes,
@@ -1208,6 +1208,7 @@ impl SettingsModal {
                     }
                     UpdaterStatus::Verifying { .. } => cx.lang().get("updater.verifying"),
                     UpdaterStatus::Installing { .. } => cx.lang().get("updater.installing"),
+                    UpdaterStatus::ReadyToRestart { .. } => cx.lang().get("updater.banner_ready"),
                     UpdaterStatus::Error { message, .. } => cx
                         .lang()
                         .get_with("updater.error", &[("error", &cx.lang().get(message))]),
@@ -1224,8 +1225,8 @@ impl SettingsModal {
                     _ => None,
                 };
                 let release_link = match &updater_status {
-                    UpdaterStatus::Available(info) if info.can_auto_install() => {
-                        Some(info.html_url.clone())
+                    UpdaterStatus::Available(pending) if pending.info.can_auto_install() => {
+                        Some(pending.info.html_url.clone())
                     }
                     UpdaterStatus::Error { release_url, .. } => release_url.clone(),
                     _ => None,
@@ -1265,8 +1266,8 @@ impl SettingsModal {
                                         .on_click(move |_, _, cx| cx.open_url(&url))
                                     }))
                                     .child(match &updater_status {
-                                        UpdaterStatus::Available(info) => {
-                                            if info.can_auto_install() {
+                                        UpdaterStatus::Available(pending) => {
+                                            if pending.info.can_auto_install() {
                                                 let tasks_model = cx.tasks_model().clone();
                                                 Self::action_button(
                                                     "btn-install-update",
@@ -1280,7 +1281,7 @@ impl SettingsModal {
                                                     window.refresh();
                                                 })
                                             } else {
-                                                let url = info.html_url.clone();
+                                                let url = pending.info.html_url.clone();
                                                 Self::action_button(
                                                     "btn-view-release-primary",
                                                     cx.lang().get("updater.view_release"),
@@ -1288,6 +1289,14 @@ impl SettingsModal {
                                                 )
                                                 .on_click(move |_, _, cx| cx.open_url(&url))
                                             }
+                                        }
+                                        UpdaterStatus::ReadyToRestart { .. } => {
+                                            Self::action_button(
+                                                "btn-restart-update",
+                                                cx.lang().get("updater.restart_app"),
+                                                true,
+                                            )
+                                            .on_click(|_, _, cx| crate::state::relaunch_app(cx))
                                         }
                                         UpdaterStatus::Checking
                                         | UpdaterStatus::Downloading { .. }

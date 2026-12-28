@@ -10,7 +10,7 @@ use gpui::{App, AsyncApp, Context, Entity, Global, WeakEntity};
 use rdm_core::{
     Core, Engine,
     task::{ExpectedChecksum, SegmentStatus, Task, TaskStatus},
-    updater::{ReleaseInfo, UpdatePhase, UpdateProgress},
+    updater::{PendingUpdate, ReleaseInfo, UpdateInstallOutcome, UpdatePhase, UpdateProgress},
 };
 use uuid::Uuid;
 
@@ -26,7 +26,7 @@ pub enum UpdaterStatus {
     Idle,
     Checking,
     UpToDate,
-    Available(ReleaseInfo),
+    Available(Box<PendingUpdate>),
     Downloading {
         info: ReleaseInfo,
         downloaded_bytes: u64,
@@ -38,10 +38,23 @@ pub enum UpdaterStatus {
     Installing {
         info: ReleaseInfo,
     },
+    ReadyToRestart {
+        version: String,
+    },
     Error {
         message: String,
         release_url: Option<String>,
     },
+}
+
+pub fn relaunch_app(cx: &mut App) {
+    let exe_path = std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok());
+    if let Some(path) = exe_path {
+        let _ = std::process::Command::new(path).spawn();
+    }
+    cx.quit();
 }
 
 #[derive(Default)]
@@ -449,7 +462,7 @@ impl TasksModel {
                 .await;
 
             let status = match result {
-                Ok(Ok(Some(info))) => UpdaterStatus::Available(info),
+                Ok(Ok(Some(pending))) => UpdaterStatus::Available(Box::new(pending)),
                 Ok(Ok(None)) => {
                     if silent {
                         UpdaterStatus::Idle
@@ -481,9 +494,9 @@ impl TasksModel {
 
             let _ = entity.update(cx, |this, cx| {
                 let update_event = match &status {
-                    UpdaterStatus::Available(info) => {
-                        Some(NotificationKind::UpdateAvailable { info: info.clone() })
-                    }
+                    UpdaterStatus::Available(pending) => Some(NotificationKind::UpdateAvailable {
+                        info: pending.info.clone(),
+                    }),
                     _ => None,
                 };
                 if !silent && matches!(&status, UpdaterStatus::UpToDate) {
@@ -506,41 +519,57 @@ impl TasksModel {
     }
 
     pub fn install_update(&mut self, cx: &mut Context<Self>) {
-        let UpdaterStatus::Available(info) = self.updater_status.clone() else {
+        let UpdaterStatus::Available(pending) = self.updater_status.clone() else {
             return;
         };
-        if !info.can_auto_install() {
-            cx.open_url(&info.html_url);
+        if !pending.info.can_auto_install() {
+            cx.open_url(&pending.info.html_url);
             return;
         }
 
         let progress = Arc::new(UpdateProgress::default());
         self.active_update_progress = Some(Arc::clone(&progress));
         self.updater_status = UpdaterStatus::Downloading {
-            info: info.clone(),
+            info: pending.info.clone(),
             downloaded_bytes: 0,
-            total_bytes: info.installer_size,
+            total_bytes: 0,
         };
         cx.notify();
         cx.refresh_windows();
 
         let runtime = Arc::clone(&self.runtime);
         let progress_download = Arc::clone(&progress);
-        let info_download = info.clone();
-        let fallback_url = info.html_url.clone();
+        let fallback_url = pending.info.html_url.clone();
+        let version = pending.info.version.clone();
 
         cx.spawn(async move |entity: WeakEntity<Self>, cx: &mut AsyncApp| {
             let install_res = runtime
                 .spawn(async move {
-                    rdm_core::updater::download_and_install(&info_download, progress_download).await
+                    rdm_core::updater::download_and_install(*pending, progress_download).await
                 })
                 .await;
 
             match install_res {
-                Ok(Ok(())) => {
+                Ok(Ok(UpdateInstallOutcome::LaunchingInstaller)) => {
                     let _ = entity.update(cx, |this, cx| {
                         this.active_update_progress = None;
+                        let title = cx.lang().get("toast.update_installing");
+                        let desc = cx.lang().get("toast.update_installing_desc");
+                        cx.toast(NotifyType::Info, title, desc).send();
                         cx.quit();
+                    });
+                }
+                Ok(Ok(UpdateInstallOutcome::ReadyToRestart)) => {
+                    let _ = entity.update(cx, |this, cx| {
+                        this.active_update_progress = None;
+                        let title = cx.lang().get("toast.update_ready");
+                        let desc = cx
+                            .lang()
+                            .get_with("toast.update_ready_desc", &[("version", &version)]);
+                        this.updater_status = UpdaterStatus::ReadyToRestart { version };
+                        cx.toast(NotifyType::Success, title, desc).send();
+                        cx.notify();
+                        cx.refresh_windows();
                     });
                 }
                 Ok(Err(e)) => {

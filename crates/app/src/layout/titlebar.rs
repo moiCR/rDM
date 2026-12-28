@@ -102,11 +102,16 @@ impl Render for TitleBar {
 
         let updater_status = cx.tasks_model().read(cx).updater_status().clone();
         let update_badge = match updater_status {
-            UpdaterStatus::Available(info) => Some((
-                cx.lang()
-                    .get_with("titlebar.update_available", &[("version", &info.version)]),
+            UpdaterStatus::Available(pending) => Some((
+                cx.lang().get_with(
+                    "titlebar.update_available",
+                    &[("version", &pending.info.version)],
+                ),
                 false,
             )),
+            UpdaterStatus::ReadyToRestart { .. } => {
+                Some((cx.lang().get("updater.restart_app"), false))
+            }
             UpdaterStatus::Downloading {
                 downloaded_bytes,
                 total_bytes,

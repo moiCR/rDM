@@ -265,12 +265,8 @@ mod tests {
             tag_name: tag.to_string(),
             release_notes: "## Changes\n* Item 1".to_string(),
             html_url: "https://github.com/moiCR/rDM/releases".to_string(),
-            installer_url: None,
-            installer_name: None,
-            installer_size: 0,
             package: rdm_core::updater::PackageKind::Manual,
-            signature: None,
-            appimage_path: None,
+            auto_install: false,
         }
     }
 
