@@ -213,35 +213,35 @@ impl TasksModel {
                         }
                         cx.update(|cx| {
                             #[cfg(target_os = "linux")]
-                            let (had_window, handle) = {
-                                let had_window = !cx.windows().is_empty();
-                                match crate::linux_desktop::open_window(cx) {
-                                    Ok(window) => (had_window, Some(window)),
-                                    Err(error) => {
-                                        eprintln!(
-                                            "No se pudo abrir la descarga interceptada: {error}"
-                                        );
-                                        return;
-                                    }
-                                }
-                            };
+                            {
+                                crate::linux_desktop::open_window_with(
+                                    cx,
+                                    move |had_window, handle, cx| {
+                                        cx.activate(true);
+                                        let _ = handle.update(cx, |_, window, cx| {
+                                            if !had_window {
+                                                window.activate_window();
+                                            }
+                                            NewDownloadModal::open(Some(intercepted), window, cx);
+                                            window.refresh();
+                                        });
+                                    },
+                                );
+                            }
                             #[cfg(not(target_os = "linux"))]
-                            let handle = cx.windows().into_iter().next();
-
-                            cx.activate(true);
-                            if let Some(handle) = handle {
-                                let _ = handle.update(cx, |_, window, cx| {
-                                    #[cfg(windows)]
-                                    crate::windows_desktop::restore_window(window);
-                                    #[cfg(target_os = "linux")]
-                                    if !had_window {
+                            {
+                                let handle = cx.windows().into_iter().next();
+                                cx.activate(true);
+                                if let Some(handle) = handle {
+                                    let _ = handle.update(cx, |_, window, cx| {
+                                        #[cfg(windows)]
+                                        crate::windows_desktop::restore_window(window);
+                                        #[cfg(not(windows))]
                                         window.activate_window();
-                                    }
-                                    #[cfg(not(any(windows, target_os = "linux")))]
-                                    window.activate_window();
-                                    NewDownloadModal::open(Some(intercepted), window, cx);
-                                    window.refresh();
-                                });
+                                        NewDownloadModal::open(Some(intercepted), window, cx);
+                                        window.refresh();
+                                    });
+                                }
                             }
                         });
                     }

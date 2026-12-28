@@ -1,49 +1,29 @@
-use std::{borrow::Cow, path::PathBuf};
+use std::borrow::Cow;
 
-use gpui::{App, AssetSource, SharedString};
+use gpui::{App, AssetSource, Result, SharedString};
+use rust_embed::RustEmbed;
 
-pub struct Assets {
-    base_dir: PathBuf,
-}
+#[derive(RustEmbed)]
+#[folder = "public/icons"]
+struct IconAssets;
 
-impl Default for Assets {
-    fn default() -> Self {
-        let exe_public = std::env::current_exe()
-            .ok()
-            .and_then(|path| path.parent().map(|dir| dir.join("public")));
+#[derive(RustEmbed)]
+#[folder = "public/fonts"]
+#[include = "*.ttf"]
+struct FontAssets;
 
-        let base_dir = if let Some(exe_dir) = exe_public.filter(|path| path.is_dir()) {
-            exe_dir
-        } else {
-            let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("public");
-            if manifest_dir.exists() {
-                manifest_dir
-            } else {
-                PathBuf::from("public")
-            }
-        };
-        Self { base_dir }
-    }
-}
+#[derive(Default)]
+pub struct Assets;
 
 impl Assets {
     pub fn new() -> Self {
-        Self::default()
+        Self
     }
 
     pub fn load_fonts(&self, cx: &App) {
-        let Ok(font_files) = self.list("fonts") else {
-            return;
-        };
-
-        let mut fonts = Vec::new();
-        for file in font_files {
-            if file.ends_with(".ttf")
-                && let Ok(Some(bytes)) = self.load(&format!("fonts/{file}"))
-            {
-                fonts.push(bytes);
-            }
-        }
+        let fonts: Vec<Cow<'static, [u8]>> = FontAssets::iter()
+            .filter_map(|file| FontAssets::get(file.as_ref()).map(|entry| entry.data))
+            .collect();
 
         if !fonts.is_empty() {
             let _ = cx.text_system().add_fonts(fonts);
@@ -52,31 +32,34 @@ impl Assets {
 }
 
 impl AssetSource for Assets {
-    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
-        let clean_path = path.trim_start_matches('/');
-        let file_path = self.base_dir.join(clean_path);
-        if file_path.exists() {
-            let bytes = std::fs::read(&file_path)?;
-            Ok(Some(Cow::Owned(bytes)))
-        } else {
-            Ok(None)
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path.is_empty() {
+            return Ok(None);
         }
+
+        let key = path.strip_prefix("icons/").unwrap_or(path);
+        let key = key.strip_prefix("./").unwrap_or(key);
+        let key = key.strip_prefix('/').unwrap_or(key);
+
+        if let Some(file) = IconAssets::get(key).or_else(|| IconAssets::get(path)) {
+            return Ok(Some(file.data));
+        }
+
+        gpui_kit::assets::Assets.load(path)
     }
 
-    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
-        let clean_path = path.trim_start_matches('/');
-        let dir_path = self.base_dir.join(clean_path);
-        let mut results = Vec::new();
-
-        if dir_path.is_dir() {
-            for entry in std::fs::read_dir(dir_path)? {
-                let entry = entry?;
-                if let Some(name) = entry.file_name().to_str() {
-                    results.push(SharedString::from(name.to_string()));
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let prefix = path.strip_prefix("icons/").unwrap_or(path);
+        let mut items: Vec<SharedString> = IconAssets::iter()
+            .filter_map(|entry| entry.starts_with(prefix).then(|| entry.into()))
+            .collect();
+        if let Ok(extra) = gpui_kit::assets::Assets.list(path) {
+            for item in extra {
+                if !items.contains(&item) {
+                    items.push(item);
                 }
             }
         }
-
-        Ok(results)
+        Ok(items)
     }
 }

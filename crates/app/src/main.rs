@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+pub mod app_icon;
 pub mod assets;
 pub mod components;
 pub mod ext;
@@ -26,6 +27,11 @@ use gpui_pages::ApplicationExt;
 use gpui_pages::PageManager;
 use rdm_core::Core;
 
+gpui_kit::actions!(
+    rdm,
+    [Quit, CloseWindow, Hide, HideOthers, ShowAll, Minimize, Zoom]
+);
+
 gpui_pages::include_pages!();
 
 use crate::{
@@ -33,6 +39,131 @@ use crate::{
     state::{AppState, TasksModel},
     theme::ThemeManager,
 };
+
+fn setup_native_menus(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &CloseWindow, cx| {
+        if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        }
+    });
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &Minimize, cx| {
+        if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, window, _| window.minimize_window());
+        }
+    });
+    cx.on_action(|_: &Zoom, cx| {
+        if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, window, _| window.zoom_window());
+        }
+    });
+
+    #[cfg(target_os = "macos")]
+    {
+        use gpui::{KeyBinding, Menu, MenuItem, SystemMenuType};
+
+        cx.bind_keys([
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-w", CloseWindow, None),
+            KeyBinding::new("cmd-h", Hide, None),
+            KeyBinding::new("alt-cmd-h", HideOthers, None),
+            KeyBinding::new("cmd-m", Minimize, None),
+        ]);
+
+        cx.set_menus([
+            Menu {
+                name: "rDM".into(),
+                items: vec![
+                    MenuItem::os_submenu("Services", SystemMenuType::Services),
+                    MenuItem::separator(),
+                    MenuItem::action("Hide rDM", Hide),
+                    MenuItem::action("Hide Others", HideOthers),
+                    MenuItem::action("Show All", ShowAll),
+                    MenuItem::separator(),
+                    MenuItem::action("Quit rDM", Quit),
+                ],
+                disabled: false,
+            },
+            Menu {
+                name: "Window".into(),
+                items: vec![
+                    MenuItem::action("Close Window", CloseWindow),
+                    MenuItem::action("Minimize", Minimize),
+                    MenuItem::action("Zoom", Zoom),
+                ],
+                disabled: false,
+            },
+        ]);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_main_window(
+    show: bool,
+    #[cfg(windows)] desktop_events: Option<windows_desktop::DesktopEvents>,
+    cx: &mut App,
+) {
+    let manager = match PageManager::new(PAGE_ROUTES, "/", cx) {
+        Ok(manager) => cx.new(|_| manager),
+        Err(error) => {
+            eprintln!("No se pudieron inicializar las páginas de rDM: {error}");
+            cx.quit();
+            return;
+        }
+    };
+
+    let bounds = Bounds::centered(None, size(px(1024.0), px(680.0)), cx);
+    let mut window_options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        show,
+        focus: show,
+        titlebar: Some(TitlebarOptions {
+            title: Some("rDM".into()),
+            appears_transparent: true,
+            traffic_light_position: cfg!(target_os = "macos").then_some(point(px(9.0), px(9.0))),
+        }),
+        ..Default::default()
+    };
+    app_icon::apply_window_icon(&mut window_options);
+
+    let open_task = gpui_kit::open_window(window_options, cx, move |window, cx| {
+        #[cfg(windows)]
+        window.on_window_should_close(cx, |window, cx| {
+            !(modals::SettingsModal::close_to_tray(cx)
+                && windows_desktop::Desktop::available(cx)
+                && windows_desktop::hide_window(window))
+        });
+
+        PageManager::attach(&manager, window, cx);
+        manager
+    });
+
+    cx.spawn(async move |cx| match open_task.await {
+        Ok((_window, _)) => {
+            cx.update(|cx| {
+                #[cfg(windows)]
+                if let Some(events) = desktop_events {
+                    events.listen(_window, cx);
+                }
+                if show {
+                    cx.activate(true);
+                }
+            });
+        }
+        Err(error) => {
+            eprintln!("No se pudo abrir la ventana de rDM: {error}");
+            cx.update(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            });
+        }
+    })
+    .detach();
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(any(windows, target_os = "linux"))]
@@ -63,6 +194,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let app = gpui_kit::application().with_assets(Assets::new());
 
+    app.on_reopen(|cx| {
+        if let Some(window) = cx.windows().into_iter().next() {
+            cx.activate(true);
+            let _ = window.update(cx, |_, window, _| window.activate_window());
+        } else {
+            #[cfg(not(target_os = "linux"))]
+            open_main_window(
+                true,
+                #[cfg(windows)]
+                None,
+                cx,
+            );
+            #[cfg(target_os = "linux")]
+            linux_desktop::open_window_with(cx, |_, _, _| {});
+        }
+    });
+
     app.use_pages().run_with(move |cx: &mut App| {
         cx.set_global(language);
         #[cfg(windows)]
@@ -72,6 +220,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         Assets::new().load_fonts(cx);
         gpui_kit::init(cx);
+        app_icon::apply_platform_app_icon();
+        setup_native_menus(cx);
 
         let mut theme_mgr = ThemeManager::new();
         if let Some(accent) = ui_config.accent_override() {
@@ -106,55 +256,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         #[cfg(not(target_os = "linux"))]
         {
-            let manager = match PageManager::new(PAGE_ROUTES, "/", cx) {
-                Ok(manager) => cx.new(|_| manager),
-                Err(error) => {
-                    eprintln!("No se pudieron inicializar las páginas de rDM: {error}");
-                    cx.quit();
-                    return;
-                }
-            };
-
-            let bounds = Bounds::centered(None, size(px(1024.0), px(680.0)), cx);
             #[cfg(windows)]
             let show = !(startup && windows_desktop::Desktop::available(cx));
             #[cfg(not(windows))]
             let show = true;
-
-            let window_options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+            open_main_window(
                 show,
-                focus: show,
-                titlebar: Some(TitlebarOptions {
-                    title: Some("rDM".into()),
-                    appears_transparent: true,
-                    traffic_light_position: None,
-                }),
-                ..Default::default()
-            };
-
-            match gpui_kit::open_window(window_options, cx, move |window, cx| {
-                PageManager::attach(&manager, window, cx);
                 #[cfg(windows)]
-                window.on_window_should_close(cx, |window, cx| {
-                    !(modals::SettingsModal::close_to_tray(cx)
-                        && windows_desktop::Desktop::available(cx)
-                        && windows_desktop::hide_window(window))
-                });
-                manager
-            }) {
-                Ok((_window, _)) =>
-                {
-                    #[cfg(windows)]
-                    if let Some(events) = desktop_events {
-                        events.listen(_window, cx);
-                    }
-                }
-                Err(error) => {
-                    eprintln!("No se pudo abrir la ventana de rDM: {error}");
-                    cx.quit();
-                }
-            }
+                desktop_events,
+                cx,
+            );
         }
     });
 

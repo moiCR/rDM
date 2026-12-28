@@ -179,10 +179,14 @@ pub(crate) fn notify(title: &str, body: &str) {
         .spawn();
 }
 
-pub(crate) fn open_window(cx: &mut App) -> anyhow::Result<gpui::AnyWindowHandle> {
+pub(crate) fn open_window_with(
+    cx: &mut App,
+    on_ready: impl FnOnce(bool, gpui::AnyWindowHandle, &mut App) + 'static,
+) {
     if let Some(window) = cx.windows().into_iter().next() {
-        window.update(cx, |_, window, _| window.activate_window())?;
-        return Ok(window);
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+        on_ready(true, window, cx);
+        return;
     }
     cx.set_global(crate::modals::NewDownloadModalState::default());
     cx.set_global(crate::modals::SettingsModalState::default());
@@ -190,15 +194,20 @@ pub(crate) fn open_window(cx: &mut App) -> anyhow::Result<gpui::AnyWindowHandle>
     cx.set_global(crate::modals::DownloadInspectorModalState::default());
     cx.set_global(crate::modals::NotificationDetailModalState::default());
     cx.set_global(crate::modals::CommandPaletteState::default());
-    let manager = gpui_pages::PageManager::new(crate::PAGE_ROUTES, "/", cx)?;
-    let manager = cx.new(|_| manager);
-    let options = gpui::WindowOptions {
+    let manager = match gpui_pages::PageManager::new(crate::PAGE_ROUTES, "/", cx) {
+        Ok(manager) => cx.new(|_| manager),
+        Err(error) => {
+            eprintln!("No se pudieron inicializar las páginas de rDM: {error}");
+            cx.quit();
+            return;
+        }
+    };
+    let mut options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::centered(
             None,
             gpui::size(gpui::px(1024.0), gpui::px(680.0)),
             cx,
         ))),
-        app_id: Some("rdm".into()),
         titlebar: Some(gpui::TitlebarOptions {
             title: Some("rDM".into()),
             appears_transparent: true,
@@ -208,11 +217,27 @@ pub(crate) fn open_window(cx: &mut App) -> anyhow::Result<gpui::AnyWindowHandle>
         window_decorations: Some(gpui::WindowDecorations::Client),
         ..Default::default()
     };
-    let (window, _) = gpui_kit::open_window(options, cx, move |window, cx| {
+    crate::app_icon::apply_window_icon(&mut options);
+
+    let open_task = gpui_kit::open_window(options, cx, move |window, cx| {
         gpui_pages::PageManager::attach(&manager, window, cx);
         manager
-    })?;
-    Ok(window)
+    });
+
+    cx.spawn(async move |cx| match open_task.await {
+        Ok((window, _)) => {
+            cx.update(|cx| on_ready(false, window, cx));
+        }
+        Err(error) => {
+            eprintln!("No se pudo abrir rDM: {error}");
+            cx.update(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 pub(crate) fn install(
@@ -277,9 +302,8 @@ pub(crate) fn install(
                         initialized && !tray_available && cx.windows().is_empty()
                     }
                 };
-                if show && let Err(error) = open_window(cx) {
-                    eprintln!("No se pudo abrir rDM: {error}");
-                    cx.quit();
+                if show {
+                    open_window_with(cx, |_, _, _| {});
                 }
                 if tray_changed {
                     cx.refresh_windows();

@@ -9,9 +9,10 @@ name = "rDM"
 path = "src/main.rs"
 
 [dependencies]
-gpui-pre.workspace = true
-gpui-kit = "0.10.0"
+gpui.workspace = true
+gpui-kit = "1.1.0"
 gpui-pages = { git = "https://github.com/moiCR/gpui-pages" }
+rust-embed = "8.14.0"
 tokio.workspace = true
 rdm-core.workspace = true
 rdm-config.workspace = true
@@ -32,6 +33,11 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSImage"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSData"] }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6.2"

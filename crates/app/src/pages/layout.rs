@@ -16,18 +16,19 @@ use crate::{
     theme::ActiveTheme,
 };
 
-pub(crate) struct RootLayout(AnyView);
+pub(crate) struct RootLayout;
 
 impl PageLayout for RootLayout {
-    fn new(child: AnyView, _: &mut Context<Self>) -> Self {
-        Self(child)
+    fn new(_cx: &mut Context<Self>) -> Self {
+        Self
     }
 
-    fn set_child(&mut self, child: AnyView) {
-        self.0 = child;
-    }
-
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(
+        &mut self,
+        child: AnyView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let dock = NavigationStyle::from_key(&cx.core().config().ui_config().sidebar_style)
             == NavigationStyle::Dock;
         let collapsed = cx
@@ -116,7 +117,7 @@ impl PageLayout for RootLayout {
                             .min_h_0()
                             .size_full()
                             .overflow_hidden()
-                            .child(self.0.clone()),
+                            .child(child),
                     ),
             )
             .children(dock.then_some(Dock))
