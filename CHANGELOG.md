@@ -12,4 +12,3 @@ All notable changes to rDM are documented in this file.
 ### Fixes
 
 * **Fixed Broken Downloads from Protected File Sites.** Capturing downloads from sites that check your browser login or session (such as Workupload) now saves the real file instead of a tiny 4 KB web page.
-
