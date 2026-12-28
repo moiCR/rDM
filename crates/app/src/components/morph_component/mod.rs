@@ -199,6 +199,16 @@ impl MorphSurface {
         }
     }
 
+    pub fn rdm_modal(cx: &App) -> Self {
+        let theme = cx.theme();
+        Self {
+            bg: Hsla::from(theme.surface()),
+            border: Hsla::from(theme.border()),
+            border_width: 1.0,
+            radius: 24.0,
+        }
+    }
+
     pub fn lerp(from: Self, to: Self, t: f32) -> Self {
         let clamped = t.clamp(0.0, 1.0);
         Self {
@@ -316,6 +326,7 @@ type FromBuilder = dyn Fn(MorphHandle, &mut Window, &mut App) -> AnyElement;
 type ToBuilder = dyn Fn(MorphHandle, &mut Window, &mut App) -> AnyView;
 type SurfaceBuilder = dyn Fn(&App) -> MorphSurface;
 type CloseFinishedCallback = Box<dyn FnOnce(&mut Window, &mut App)>;
+type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 type ResetHandler = Rc<dyn Fn(&mut App)>;
 
 pub struct Morph {
@@ -325,6 +336,7 @@ pub struct Morph {
     from_surface: Rc<SurfaceBuilder>,
     to_surface: Rc<SurfaceBuilder>,
     on_reset: Option<ResetHandler>,
+    on_close: Option<CloseHandler>,
     hero: Option<MorphHero>,
     placement: MorphPlacement,
     motion: MorphMotion,
@@ -332,6 +344,7 @@ pub struct Morph {
     backdrop_opacity: Option<f32>,
     priority: usize,
     trigger_on_click: bool,
+    full_width: bool,
     phase: MorphPhase,
     spring: SpringState,
     last_frame: Option<Instant>,
@@ -353,6 +366,7 @@ impl Morph {
             from_surface: Rc::new(MorphSurface::elevated_card),
             to_surface: Rc::new(MorphSurface::elevated_card),
             on_reset: None,
+            on_close: None,
             hero: None,
             placement: MorphPlacement::Center,
             motion: MorphMotion::Expressive,
@@ -360,6 +374,7 @@ impl Morph {
             backdrop_opacity: None,
             priority: LAYER_MODAL,
             trigger_on_click: false,
+            full_width: false,
             phase: MorphPhase::Closed,
             spring: SpringState {
                 position: 0.0,
@@ -405,6 +420,20 @@ impl Morph {
     pub fn on_reset(mut self, handler: impl Fn(&mut App) + 'static) -> Self {
         self.on_reset = Some(Rc::new(handler));
         self
+    }
+
+    pub fn on_close(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn full_width(mut self, enabled: bool) -> Self {
+        self.full_width = enabled;
+        self
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.phase != MorphPhase::Closed
     }
 
     fn reset_trigger(&self, cx: &mut App) {
@@ -594,8 +623,17 @@ impl Morph {
                     self.to_view = None;
                     self.keystroke_sub = None;
                     remove_morph_stack(cx.entity_id(), cx);
-                    if let Some(cb) = self.on_close_finished.take() {
-                        cx.defer_in(window, move |_, window, cx| cb(window, cx));
+                    let on_close_finished = self.on_close_finished.take();
+                    let on_close = self.on_close.clone();
+                    if on_close_finished.is_some() || on_close.is_some() {
+                        cx.defer_in(window, move |_, window, cx| {
+                            if let Some(cb) = on_close_finished {
+                                cb(window, cx);
+                            }
+                            if let Some(handler) = on_close {
+                                handler(window, cx);
+                            }
+                        });
                     }
                 }
                 _ => {}
@@ -657,6 +695,9 @@ impl Render for Morph {
                 origin_cell.set(Some(first));
             }
         });
+        if self.full_width {
+            measure_box = measure_box.w_full().min_w_0();
+        }
 
         let is_headless = self.from_builder.is_none();
         let trigger_slot = if is_headless {
@@ -669,12 +710,15 @@ impl Render for Morph {
             measure_box = measure_box.children(trigger_el);
             if self.trigger_on_click {
                 let open_handle = handle.clone();
-                div()
+                let mut wrapper = div()
                     .id(ElementId::Name(format!("{}-trigger", self.id).into()))
                     .cursor_pointer()
                     .on_click(move |_, window, cx| open_handle.open(window, cx))
-                    .child(measure_box)
-                    .into_any_element()
+                    .child(measure_box);
+                if self.full_width {
+                    wrapper = wrapper.w_full().min_w_0();
+                }
+                wrapper.into_any_element()
             } else {
                 measure_box.into_any_element()
             }
@@ -768,11 +812,16 @@ impl Render for Morph {
                     hero_opacity: hero_op,
                 };
 
+                let radii = gpui_kit::component::window_corner_radii(window, cx);
                 let backdrop = div()
                     .id(ElementId::Name(format!("{}-backdrop", self.id).into()))
                     .occlude()
                     .w(viewport.width)
                     .h(viewport.height)
+                    .rounded_tl(radii.top_left)
+                    .rounded_tr(radii.top_right)
+                    .rounded_bl(radii.bottom_left)
+                    .rounded_br(radii.bottom_right)
                     .bg(scrim)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -796,6 +845,10 @@ impl Render for Morph {
                 None
             };
 
-        div().child(trigger_slot).children(overlay)
+        let mut root = div().child(trigger_slot).children(overlay);
+        if self.full_width {
+            root = root.w_full().min_w_0();
+        }
+        root
     }
 }
