@@ -28,6 +28,66 @@ pub trait Theme: 'static + Send + Sync {
     fn paused(&self) -> Rgba;
     fn completed(&self) -> Rgba;
     fn error(&self) -> Rgba;
+
+    fn is_dark(&self) -> bool {
+        true
+    }
+
+    fn bg_alt(&self) -> Rgba {
+        self.surface()
+    }
+
+    fn bg_elevated(&self) -> Rgba {
+        self.input_background().unwrap_or_else(|| self.surface())
+    }
+
+    fn bg_hover(&self) -> Rgba {
+        self.surface_hover()
+    }
+
+    fn bg_active(&self) -> Rgba {
+        self.surface_hover().blend(self.border().opacity(0.45))
+    }
+
+    fn color(&self) -> Rgba {
+        self.text_color()
+    }
+
+    fn color_alt(&self) -> Rgba {
+        self.accent()
+    }
+
+    fn color_muted(&self) -> Rgba {
+        self.text_muted()
+    }
+
+    fn border_focus(&self) -> Rgba {
+        self.accent()
+    }
+
+    fn accent_hover(&self) -> Rgba {
+        if self.is_dark() {
+            self.accent().blend(rgb(0xffffff).opacity(0.12))
+        } else {
+            self.accent().blend(rgb(0x000000).opacity(0.12))
+        }
+    }
+
+    fn accent_fg(&self) -> Rgba {
+        self.primary().text
+    }
+
+    fn success(&self) -> Rgba {
+        self.completed()
+    }
+
+    fn warning(&self) -> Rgba {
+        self.paused()
+    }
+
+    fn danger(&self) -> Rgba {
+        self.error()
+    }
 }
 
 pub fn parse_hex_color(hex: &str) -> Option<Rgba> {
@@ -41,6 +101,7 @@ pub fn parse_hex_color(hex: &str) -> Option<Rgba> {
 pub struct ThemeManager {
     active_theme: Box<dyn Theme>,
     accent_override: Option<Rgba>,
+    is_dark: bool,
 }
 
 impl Default for ThemeManager {
@@ -48,6 +109,7 @@ impl Default for ThemeManager {
         Self {
             active_theme: Box::new(dark::DarkTheme),
             accent_override: None,
+            is_dark: true,
         }
     }
 }
@@ -105,6 +167,10 @@ impl Theme for ThemeManager {
     fn error(&self) -> Rgba {
         self.active_theme.error()
     }
+
+    fn is_dark(&self) -> bool {
+        self.is_dark
+    }
 }
 
 impl ThemeManager {
@@ -117,14 +183,17 @@ impl ThemeManager {
     }
 
     pub fn apply_mode(mode: &str, cx: &mut App) {
-        let (theme, component_mode): (Box<dyn Theme>, _) = if mode == "light" {
-            (Box::new(light::LightTheme), ThemeMode::Light)
-        } else {
+        let is_dark = mode != "light";
+        let (theme, component_mode): (Box<dyn Theme>, _) = if is_dark {
             (Box::new(dark::DarkTheme), ThemeMode::Dark)
+        } else {
+            (Box::new(light::LightTheme), ThemeMode::Light)
         };
         let active_bg = theme.background();
         let active_border = theme.border();
-        cx.global_mut::<Self>().active_theme = theme;
+        let manager = cx.global_mut::<Self>();
+        manager.active_theme = theme;
+        manager.is_dark = is_dark;
         ComponentTheme::change(component_mode, None, cx);
 
         ComponentTheme::update(cx, |theme| {
@@ -158,6 +227,9 @@ pub trait ActiveTheme {
     fn theme(&self) -> &dyn Theme;
     fn themes(&self) -> &dyn Theme {
         self.theme()
+    }
+    fn is_dark(&self) -> bool {
+        self.theme().is_dark()
     }
 }
 

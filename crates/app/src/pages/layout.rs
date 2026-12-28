@@ -2,6 +2,7 @@ use gpui::*;
 use gpui_pages::PageLayout;
 
 use crate::{
+    components::toaster::Toaster,
     layout::{
         NavigationStyle, SidebarState,
         sidebar::{Dock, Sidebar},
@@ -19,7 +20,8 @@ use crate::{
 pub(crate) struct RootLayout;
 
 impl PageLayout for RootLayout {
-    fn new(_cx: &mut Context<Self>) -> Self {
+    fn new(cx: &mut Context<Self>) -> Self {
+        Toaster::init(cx);
         Self
     }
 
@@ -127,5 +129,6 @@ impl PageLayout for RootLayout {
             .child(DownloadInspectorModal::new())
             .child(NotificationDetailModal::new())
             .child(CommandPaletteModal::new())
+            .child(Toaster::new())
     }
 }

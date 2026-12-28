@@ -58,4 +58,8 @@ impl Theme for LightTheme {
     fn error(&self) -> Rgba {
         rgb(0xac3443)
     }
+
+    fn is_dark(&self) -> bool {
+        false
+    }
 }
