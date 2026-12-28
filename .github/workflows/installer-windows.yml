@@ -1,0 +1,57 @@
+name: Installer (Windows)
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build Windows Installers (NSIS & WiX)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-binstall
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-binstall
+
+      - name: Install cargo-packager
+        run: cargo binstall --no-confirm cargo-packager
+
+      - name: Build release binary
+        working-directory: crates/app
+        env:
+          RDM_UPDATER_PUBKEY: ${{ vars.RDM_UPDATER_PUBKEY || secrets.RDM_UPDATER_PUBKEY }}
+          RDM_UPDATER_PUBLIC_KEY: ${{ secrets.RDM_UPDATER_PUBLIC_KEY || vars.RDM_UPDATER_PUBLIC_KEY }}
+        run: cargo build --release --locked
+
+      - name: Package Windows installers (NSIS & WiX)
+        working-directory: crates/app
+        env:
+          RDM_UPDATER_PUBKEY: ${{ vars.RDM_UPDATER_PUBKEY || secrets.RDM_UPDATER_PUBKEY }}
+          RDM_UPDATER_PUBLIC_KEY: ${{ secrets.RDM_UPDATER_PUBLIC_KEY || vars.RDM_UPDATER_PUBLIC_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY || secrets.RDM_SIGNING_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD || secrets.RDM_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: cargo packager --release --formats nsis,wix --out-dir ../../dist
+
+      - name: Upload Windows installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-windows
+          path: |
+            dist/*.exe
+            dist/*.exe.sig
+            dist/*.msi
+            dist/*.msi.sig
+          if-no-files-found: error

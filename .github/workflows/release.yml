@@ -1,7 +1,15 @@
 name: Release
 
 on:
+  push:
+    tags:
+      - "v*.*.*"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional release tag override (defaults to v<version> from Cargo.toml)"
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -11,128 +19,149 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  prepare:
+    name: Prepare Release Tag
     runs-on: ubuntu-24.04
     outputs:
-      release_tag: ${{ steps.version.outputs.release_tag }}
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
-      - name: Check out release source
+      - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Determine release version
-        id: version
+      - name: Resolve release tag
+        id: meta
         shell: bash
-        run: |
-          version="$(cargo metadata --locked --no-deps --format-version 1 |
-            jq -er '.packages[] | select(.name == "rDM") | .version')"
-          release_tag="v$version"
-          if git show-ref --verify --quiet "refs/tags/$release_tag" &&
-             [[ "$(git rev-list -n 1 "$release_tag")" != "$GITHUB_SHA" ]]; then
-            echo "Tag $release_tag already points to another commit. Bump the version in Cargo.toml." >&2
-            exit 1
-          fi
-          echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
-
-      - name: Prepare release seed manifest and create release
         env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.version.outputs.release_tag }}
-        shell: bash
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          set -euo pipefail
-          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            exit 0
-          fi
-
-          mkdir -p target/updater-seed
-          previous_tag="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq '.[0].tagName // empty')"
-          if [[ -n "$previous_tag" ]] && gh release view "$previous_tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep --fixed-strings --line-regexp --quiet latest.json; then
-            gh release download "$previous_tag" --repo "$GITHUB_REPOSITORY" --pattern latest.json --dir target/updater-seed
-            node packaging/updater/manifest.mjs seed --previous target/updater-seed/latest.json --notes-file CHANGELOG.md --out target/updater-seed/latest.json
+          if [ "${REF_TYPE}" = "tag" ]; then
+            tag="${REF_NAME}"
+          elif [ -n "${INPUT_TAG}" ]; then
+            tag="v${INPUT_TAG#v}"
           else
-            node packaging/updater/manifest.mjs seed --notes-file CHANGELOG.md --out target/updater-seed/latest.json
+            version="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "rDM") | .version')"
+            tag="v${version}"
           fi
-
-          gh release create "$RELEASE_TAG" target/updater-seed/latest.json \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --title "rDM $RELEASE_TAG" \
-            --notes-file CHANGELOG.md \
-            --latest
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "Prepared release tag: ${tag}"
 
   windows:
-    needs: release
-    permissions:
-      contents: write
-    uses: ./.github/workflows/windows.yml
-    with:
-      release_tag: ${{ needs.release.outputs.release_tag }}
-      source_ref: ${{ github.sha }}
+    needs: prepare
+    uses: ./.github/workflows/installer-windows.yml
+    secrets: inherit
+
+  macos:
+    needs: prepare
+    uses: ./.github/workflows/installer-macos.yml
     secrets: inherit
 
   linux:
-    needs: release
-    permissions:
-      contents: write
-    uses: ./.github/workflows/linux.yml
-    with:
-      release_tag: ${{ needs.release.outputs.release_tag }}
-      source_ref: ${{ github.sha }}
+    needs: prepare
+    uses: ./.github/workflows/installer-linux.yml
     secrets: inherit
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, windows, macos, linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate release notes and latest.json updater manifest
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import datetime, glob, json, os, re, urllib.parse
+
+          tag = os.environ["RELEASE_TAG"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          version = tag.lstrip("v")
+          assets_dir = "release-assets"
+
+          notes = f"rDM {tag}"
+          if os.path.isfile("CHANGELOG.md"):
+              with open("CHANGELOG.md", "r", encoding="utf-8") as cf:
+                  changelog = cf.read()
+              pattern = rf"^##\s+v?{re.escape(version)}\s*$\n(.*?)(?=^##\s+|\Z)"
+              match = re.search(pattern, changelog, flags=re.MULTILINE | re.DOTALL)
+              if match:
+                  extracted = match.group(1).strip()
+                  if extracted:
+                      notes = extracted
+
+          with open("release-notes.md", "w", encoding="utf-8") as nf:
+              nf.write(notes + "\n")
+
+          specs = [
+              ("windows-x86_64", "*-setup.exe", "nsis"),
+              ("macos-aarch64", "*aarch64*.app.tar.gz", "app"),
+              ("macos-x86_64", "*x86_64*.app.tar.gz", "app"),
+              ("linux-x86_64", "*.AppImage", "appimage"),
+          ]
+
+          platforms = {}
+          for key, pattern, fmt in specs:
+              matches = sorted(glob.glob(os.path.join(assets_dir, pattern)))
+              for path in matches:
+                  sig_path = path + ".sig"
+                  if os.path.isfile(sig_path):
+                      with open(sig_path, "r", encoding="utf-8") as sf:
+                          signature = sf.read().strip()
+                      if signature:
+                          filename = os.path.basename(path)
+                          platforms[key] = {
+                              "url": f"https://github.com/{repo}/releases/download/{tag}/{urllib.parse.quote(filename)}",
+                              "format": fmt,
+                              "signature": signature,
+                          }
+                          break
+
+          if not platforms:
+              print("No .sig updater signatures found; skipping latest.json generation.")
+          else:
+              manifest = {
+                  "version": version,
+                  "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  "notes": notes,
+                  "platforms": platforms,
+              }
+              out_path = os.path.join(assets_dir, "latest.json")
+              with open(out_path, "w", encoding="utf-8") as out:
+                  json.dump(manifest, out, indent=2)
+              print(f"Generated {out_path} with platforms: {list(platforms.keys())}")
+          PY
+
+      - name: Generate SHA256 checksums
+        shell: bash
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: rDM ${{ needs.prepare.outputs.tag }}
+          body_path: release-notes.md
+          files: release-assets/*
 
   extensions:
-    needs: release
+    needs: [prepare, publish]
     uses: ./.github/workflows/extensions.yml
     with:
-      release_tag: ${{ needs.release.outputs.release_tag }}
+      release_tag: ${{ needs.prepare.outputs.tag }}
       source_ref: ${{ github.sha }}
     secrets: inherit
-
-  update-manifest:
-    needs: [release, windows, linux]
-    if: ${{ always() && needs.release.result == 'success' && (needs.windows.result == 'success' || needs.linux.result == 'success') }}
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    concurrency:
-      group: release-manifest-${{ needs.release.outputs.release_tag }}
-      cancel-in-progress: false
-    steps:
-      - name: Check out release source
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Create combined updater manifest
-        env:
-          RELEASE_TAG: ${{ needs.release.outputs.release_tag }}
-          WINDOWS_MANIFEST: ${{ needs.windows.outputs.platform_manifest }}
-          LINUX_MANIFEST: ${{ needs.linux.outputs.platform_manifest }}
-        run: |
-          set -euo pipefail
-          mkdir -p target/updater-release
-          node packaging/updater/manifest.mjs combine \
-            --version "${RELEASE_TAG#v}" \
-            --notes-file CHANGELOG.md \
-            --out target/updater-release/latest.json
-
-      - name: Publish combined updater manifest
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.release.outputs.release_tag }}
-        run: gh release upload "$RELEASE_TAG" target/updater-release/latest.json --repo "$GITHUB_REPOSITORY" --clobber

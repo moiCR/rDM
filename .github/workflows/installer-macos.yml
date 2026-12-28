@@ -1,0 +1,96 @@
+name: Installer (macOS)
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos:
+    name: Build macOS Installers (DMG)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-binstall
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-binstall
+
+      - name: Install cargo-packager
+        run: cargo binstall --no-confirm cargo-packager
+
+      - name: Build and package Apple Silicon DMG & updater bundle
+        working-directory: crates/app
+        shell: bash
+        env:
+          RDM_UPDATER_PUBKEY: ${{ vars.RDM_UPDATER_PUBKEY || secrets.RDM_UPDATER_PUBKEY }}
+          RDM_UPDATER_PUBLIC_KEY: ${{ secrets.RDM_UPDATER_PUBLIC_KEY || vars.RDM_UPDATER_PUBLIC_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY || secrets.RDM_SIGNING_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD || secrets.RDM_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          mkdir -p ../../dist/aarch64
+          cargo packager --release --target aarch64-apple-darwin --formats app,dmg --out-dir ../../dist/aarch64
+          for f in ../../dist/aarch64/*.dmg; do
+            [ -e "$f" ] || continue
+            base="$(basename "$f")"
+            case "$base" in
+              *aarch64*) mv "$f" "../../dist/${base}" ;;
+              *) mv "$f" "../../dist/${base%.dmg}_aarch64.dmg" ;;
+            esac
+          done
+          if [ -f ../../dist/aarch64/rDM.app.tar.gz ]; then
+            mv ../../dist/aarch64/rDM.app.tar.gz ../../dist/rDM-aarch64.app.tar.gz
+          fi
+          if [ -f ../../dist/aarch64/rDM.app.tar.gz.sig ]; then
+            mv ../../dist/aarch64/rDM.app.tar.gz.sig ../../dist/rDM-aarch64.app.tar.gz.sig
+          fi
+
+      - name: Build and package Intel DMG & updater bundle
+        working-directory: crates/app
+        shell: bash
+        env:
+          RDM_UPDATER_PUBKEY: ${{ vars.RDM_UPDATER_PUBKEY || secrets.RDM_UPDATER_PUBKEY }}
+          RDM_UPDATER_PUBLIC_KEY: ${{ secrets.RDM_UPDATER_PUBLIC_KEY || vars.RDM_UPDATER_PUBLIC_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY || secrets.RDM_SIGNING_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD || secrets.RDM_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          cargo build --release --locked --target x86_64-apple-darwin
+          mkdir -p ../../dist/x86_64
+          cargo packager --release --target x86_64-apple-darwin --formats app,dmg --out-dir ../../dist/x86_64
+          for f in ../../dist/x86_64/*.dmg; do
+            [ -e "$f" ] || continue
+            base="$(basename "$f")"
+            case "$base" in
+              *x86_64*|*x64*) mv "$f" "../../dist/${base}" ;;
+              *) mv "$f" "../../dist/${base%.dmg}_x86_64.dmg" ;;
+            esac
+          done
+          if [ -f ../../dist/x86_64/rDM.app.tar.gz ]; then
+            mv ../../dist/x86_64/rDM.app.tar.gz ../../dist/rDM-x86_64.app.tar.gz
+          fi
+          if [ -f ../../dist/x86_64/rDM.app.tar.gz.sig ]; then
+            mv ../../dist/x86_64/rDM.app.tar.gz.sig ../../dist/rDM-x86_64.app.tar.gz.sig
+          fi
+
+      - name: Upload macOS installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-macos
+          path: |
+            dist/*.dmg
+            dist/*.app.tar.gz
+            dist/*.app.tar.gz.sig
+          if-no-files-found: error

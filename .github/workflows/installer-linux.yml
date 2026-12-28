@@ -1,0 +1,98 @@
+name: Installer (Linux)
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux:
+    name: Build Linux Installers (.deb & .AppImage)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            clang \
+            cmake \
+            libdbus-1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libx11-dev \
+            libwayland-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libvulkan-dev \
+            libasound2-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting, lints, and tests
+        env:
+          RDM_UPDATER_PUBKEY: ${{ vars.RDM_UPDATER_PUBKEY || secrets.RDM_UPDATER_PUBKEY }}
+          RDM_UPDATER_PUBLIC_KEY: ${{ secrets.RDM_UPDATER_PUBLIC_KEY || vars.RDM_UPDATER_PUBLIC_KEY }}
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+
+      - name: Install cargo-binstall
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-binstall
+
+      - name: Install cargo-packager
+        run: cargo binstall --no-confirm cargo-packager
+
+      - name: Build release binary
+        working-directory: crates/app
+        env:
+          RDM_UPDATER_PUBKEY: ${{ vars.RDM_UPDATER_PUBKEY || secrets.RDM_UPDATER_PUBKEY }}
+          RDM_UPDATER_PUBLIC_KEY: ${{ secrets.RDM_UPDATER_PUBLIC_KEY || vars.RDM_UPDATER_PUBLIC_KEY }}
+        run: cargo build --release --locked
+
+      - name: Package Linux installers (.deb & .AppImage)
+        working-directory: crates/app
+        shell: bash
+        env:
+          RDM_UPDATER_PUBKEY: ${{ vars.RDM_UPDATER_PUBKEY || secrets.RDM_UPDATER_PUBKEY }}
+          RDM_UPDATER_PUBLIC_KEY: ${{ secrets.RDM_UPDATER_PUBLIC_KEY || vars.RDM_UPDATER_PUBLIC_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY || secrets.RDM_SIGNING_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD || secrets.RDM_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          cargo packager --release --formats deb --out-dir ../../dist
+          if ! cargo packager --release --formats appimage --out-dir ../../dist; then
+            echo "Fixing cached AppRun permissions (0744 -> 0755) and retrying AppImage packaging..."
+            chmod 0755 "${HOME}/.cache/.cargo-packager/AppImage"/AppRun-*
+            rm -rf ../../dist/.cargo-packager/appimage
+            cargo packager --release --formats appimage --out-dir ../../dist
+          fi
+
+      - name: Upload Linux installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-linux
+          path: |
+            dist/*.deb
+            dist/*.AppImage
+            dist/*.AppImage.sig
+          if-no-files-found: error
