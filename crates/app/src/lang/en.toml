@@ -140,6 +140,31 @@ progress_unknown = "Downloading installer: {downloaded} MB..."
 error = "Update error: {error}"
 invalid_package = "The package name is invalid"
 missing_public_key = "Automatic updates are not configured in this build"
+banner_available = "Update available"
+banner_downloading = "Downloading... {percent}%"
+banner_ready = "Ready to restart"
+restart_app = "Restart rDM"
+
+[select]
+placeholder = "Select..."
+search_placeholder = "Search..."
+type_placeholder = "Type..."
+no_results = "No results"
+filter_active = "Filter active"
+type_to_filter = "Type to filter"
+enter_to_close = "Enter to close"
+
+[toast]
+url_copied = "URL copied"
+url_copied_desc = "The link was copied to your clipboard."
+error_copied = "Error copied"
+error_copied_desc = "The error log was copied to your clipboard."
+up_to_date = "rDM is up to date"
+up_to_date_desc = "You already have the latest version (v{version})."
+update_ready = "Update ready"
+update_ready_desc = "Restart rDM to use version v{version}."
+update_installing = "Installing update"
+update_installing_desc = "rDM will close briefly and reopen automatically."
 
 [status]
 downloading = "Downloading"

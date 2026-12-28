@@ -140,6 +140,31 @@ progress_unknown = "Descargando instalador: {downloaded} MB..."
 error = "Error de actualización: {error}"
 invalid_package = "El nombre del paquete no es válido"
 missing_public_key = "Las actualizaciones automáticas no están configuradas en esta compilación"
+banner_available = "Actualización disponible"
+banner_downloading = "Descargando... {percent}%"
+banner_ready = "Lista para reiniciar"
+restart_app = "Reiniciar rDM"
+
+[select]
+placeholder = "Seleccionar..."
+search_placeholder = "Buscar..."
+type_placeholder = "Escribir..."
+no_results = "Sin resultados"
+filter_active = "Filtro activo"
+type_to_filter = "Escribe para filtrar"
+enter_to_close = "Enter para cerrar"
+
+[toast]
+url_copied = "URL copiada"
+url_copied_desc = "El enlace se copió al portapapeles."
+error_copied = "Error copiado"
+error_copied_desc = "El registro de error se copió al portapapeles."
+up_to_date = "rDM está actualizado"
+up_to_date_desc = "Ya tienes la última versión (v{version})."
+update_ready = "Actualización lista"
+update_ready_desc = "Reinicia rDM para usar la versión v{version}."
+update_installing = "Instalando actualización"
+update_installing_desc = "rDM se cerrará un momento y volverá a abrirse."
 
 [status]
 downloading = "Descargando"

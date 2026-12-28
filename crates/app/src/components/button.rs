@@ -1,4 +1,5 @@
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_kit::base::{Disableable, Selectable};
@@ -7,9 +8,308 @@ pub use gpui_kit::component::button::{
 };
 
 use super::tooltip::ActionTooltip;
-use crate::theme::ActiveTheme;
+use crate::{
+    components::transition::{InteractionTransition, InteractiveState, lerp_hsla},
+    theme::ActiveTheme,
+};
 
 pub type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+pub type ActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub struct PrimaryButton {
+    id: SharedString,
+    label: SharedString,
+    height: f32,
+    disabled: bool,
+    interaction: InteractionTransition,
+    on_click: Option<ActionHandler>,
+}
+
+impl PrimaryButton {
+    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            height: 40.0,
+            disabled: false,
+            interaction: InteractionTransition::default(),
+            on_click: None,
+        }
+    }
+
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = height;
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn set_label(&mut self, label: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let next = label.into();
+        if self.label != next {
+            self.label = next;
+            cx.notify();
+        }
+    }
+
+    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        if self.disabled != disabled {
+            self.disabled = disabled;
+            if disabled {
+                self.interaction.set_hovered(false);
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn reset_interaction(&mut self, cx: &mut Context<Self>) {
+        if self.interaction.reset() {
+            cx.notify();
+        }
+    }
+
+    fn bg_for(&self, state: InteractiveState, cx: &App) -> Hsla {
+        let theme = cx.theme();
+        match state {
+            InteractiveState::Idle => Hsla::from(theme.accent()),
+            InteractiveState::Hovered => Hsla::from(theme.accent_hover()),
+            InteractiveState::Pressed => Hsla::from(theme.accent()).opacity(0.85),
+        }
+    }
+}
+
+impl Render for PrimaryButton {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (prev_state, curr_state) = self.interaction.states();
+        let from_bg = self.bg_for(prev_state, cx);
+        let to_bg = self.bg_for(curr_state, cx);
+        let generation = self.interaction.generation();
+        let text_color = cx.theme().accent_fg();
+        let disabled = self.disabled;
+        let on_click = self.on_click.clone();
+
+        let visual_box = div()
+            .w_full()
+            .h(px(self.height))
+            .px(px(16.))
+            .rounded_xl()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(text_color)
+            .child(self.label.clone());
+
+        let visual_box = if disabled {
+            visual_box.opacity(0.55)
+        } else {
+            visual_box
+        };
+
+        let visual_el = if generation == 0 {
+            visual_box.bg(to_bg).into_any_element()
+        } else {
+            visual_box
+                .with_animation(
+                    ElementId::Name(format!("{}-anim-{generation}", self.id).into()),
+                    Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                    move |el, delta| el.bg(lerp_hsla(from_bg, to_bg, delta)),
+                )
+                .into_any_element()
+        };
+
+        let outer = div().id(ElementId::Name(self.id.clone())).w_full();
+        let outer = if disabled {
+            outer.cursor_default()
+        } else {
+            outer.cursor_pointer()
+        };
+
+        outer
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !this.disabled && this.interaction.set_hovered(*hovered) {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if !this.disabled && this.interaction.set_pressed(true) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if !this.disabled && this.interaction.set_pressed(false) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.interaction.set_pressed(false) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_click(move |_, window, cx| {
+                if !disabled && let Some(handler) = &on_click {
+                    handler(window, cx);
+                }
+            })
+            .child(visual_el)
+    }
+}
+
+pub struct TextButton {
+    id: SharedString,
+    label: SharedString,
+    disabled: bool,
+    is_danger: bool,
+    interaction: InteractionTransition,
+    on_click: Option<ActionHandler>,
+}
+
+impl TextButton {
+    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            disabled: false,
+            is_danger: false,
+            interaction: InteractionTransition::default(),
+            on_click: None,
+        }
+    }
+
+    pub fn danger(mut self) -> Self {
+        self.is_danger = true;
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        if self.disabled != disabled {
+            self.disabled = disabled;
+            if disabled {
+                self.interaction.set_hovered(false);
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn reset_interaction(&mut self, cx: &mut Context<Self>) {
+        if self.interaction.reset() {
+            cx.notify();
+        }
+    }
+
+    fn color_for(&self, state: InteractiveState, cx: &App) -> Hsla {
+        let theme = cx.theme();
+        if self.is_danger {
+            let base = Hsla::from(theme.danger());
+            return match state {
+                InteractiveState::Idle => base.opacity(0.85),
+                InteractiveState::Hovered => base,
+                InteractiveState::Pressed => base.opacity(0.68),
+            };
+        }
+        match state {
+            InteractiveState::Idle => Hsla::from(theme.color_muted()),
+            InteractiveState::Hovered => Hsla::from(theme.color()),
+            InteractiveState::Pressed => Hsla::from(theme.color_alt()),
+        }
+    }
+}
+
+impl Render for TextButton {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (prev_state, curr_state) = self.interaction.states();
+        let from_color = self.color_for(prev_state, cx);
+        let to_color = self.color_for(curr_state, cx);
+        let generation = self.interaction.generation();
+        let disabled = self.disabled;
+        let on_click = self.on_click.clone();
+
+        let visual_box = div()
+            .text_sm()
+            .font_weight(FontWeight::MEDIUM)
+            .child(self.label.clone());
+
+        let visual_box = if disabled {
+            visual_box.opacity(0.5)
+        } else {
+            visual_box
+        };
+
+        let visual_el = if generation == 0 {
+            visual_box.text_color(to_color).into_any_element()
+        } else {
+            visual_box
+                .with_animation(
+                    ElementId::Name(format!("{}-anim-{generation}", self.id).into()),
+                    Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                    move |el, delta| el.text_color(lerp_hsla(from_color, to_color, delta)),
+                )
+                .into_any_element()
+        };
+
+        let outer = div().id(ElementId::Name(self.id.clone()));
+        let outer = if disabled {
+            outer.cursor_default()
+        } else {
+            outer.cursor_pointer()
+        };
+
+        outer
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !this.disabled && this.interaction.set_hovered(*hovered) {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if !this.disabled && this.interaction.set_pressed(true) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if !this.disabled && this.interaction.set_pressed(false) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.interaction.set_pressed(false) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_click(move |_, window, cx| {
+                if !disabled && let Some(handler) = &on_click {
+                    handler(window, cx);
+                }
+            })
+            .child(visual_el)
+    }
+}
 
 #[derive(IntoElement)]
 pub struct IconButton {

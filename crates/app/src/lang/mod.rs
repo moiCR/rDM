@@ -183,6 +183,11 @@ mod tests {
             include_str!("../modals/settings.rs"),
             include_str!("../layout/sidebar_item.rs"),
             include_str!("../layout/titlebar.rs"),
+            include_str!("../components/select.rs"),
+            include_str!("../components/input_select.rs"),
+            include_str!("../components/input_select/popover.rs"),
+            include_str!("../components/confirm_modal.rs"),
+            include_str!("../components/update_banner.rs"),
             include_str!("../state.rs"),
         ];
         for source in sources {
@@ -198,6 +203,8 @@ mod tests {
                 "validation",
                 "status",
                 "updater",
+                "select",
+                "toast",
                 "calendar",
                 "search",
                 "inspector",
