@@ -1,12 +1,12 @@
 use gpui::*;
-use gpui_pages::PageLayout;
+use gpui_pages::{PageLayout, router};
 
 use crate::{
     components::toaster::Toaster,
     layout::{
         NavigationStyle, SidebarState,
         sidebar::{Dock, Sidebar},
-        titlebar::Titlebar,
+        titlebar::TitleBar,
         toggle_sidebar,
     },
     modals::{
@@ -17,12 +17,24 @@ use crate::{
     theme::ActiveTheme,
 };
 
-pub(crate) struct RootLayout;
+pub(crate) struct RootLayout {
+    titlebar: Entity<TitleBar>,
+    sidebar: Entity<Sidebar>,
+}
 
 impl PageLayout for RootLayout {
     fn new(cx: &mut Context<Self>) -> Self {
         Toaster::init(cx);
-        Self
+        let titlebar = cx.new(TitleBar::new);
+        let sidebar = cx.new(Sidebar::new);
+        Self { titlebar, sidebar }
+    }
+
+    fn on_mount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(manager) = router(window, cx) {
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.bind_router(&manager, cx));
+        }
     }
 
     fn render(
@@ -33,6 +45,8 @@ impl PageLayout for RootLayout {
     ) -> impl IntoElement {
         let dock = NavigationStyle::from_key(&cx.core().config().ui_config().sidebar_style)
             == NavigationStyle::Dock;
+        self.titlebar
+            .update(cx, |bar, _| bar.set_show_sidebar_toggle(!dock));
         let collapsed = cx
             .try_global::<SidebarState>()
             .map(|state| state.collapsed)
@@ -88,7 +102,7 @@ impl PageLayout for RootLayout {
             .font_family("Geist")
             .bg(cx.theme().background())
             .text_color(cx.theme().text_color())
-            .child(Titlebar::new().sidebar_toggle(!dock))
+            .child(self.titlebar.clone())
             .child(
                 div()
                     .flex()
@@ -101,7 +115,7 @@ impl PageLayout for RootLayout {
                             .id("sidebar-container")
                             .overflow_hidden()
                             .h_full()
-                            .child(Sidebar)
+                            .child(self.sidebar.clone())
                             .with_spring(
                                 "sidebar-collapse-animation",
                                 collapse_spring,

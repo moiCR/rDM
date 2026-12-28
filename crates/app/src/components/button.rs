@@ -439,12 +439,20 @@ impl Disableable for IconButton {
 }
 
 impl RenderOnce for IconButton {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let text_muted = cx.theme().text_muted();
         let text_color = cx.theme().text_color();
         let surface_hover = self.hover_bg.unwrap_or_else(|| cx.theme().surface_hover());
         let icon_color = self.color.unwrap_or(text_muted);
-        let group_name: SharedString = format!("icon-btn-{}", self.id).into();
+        let state_key = ElementId::Name(format!("icon-btn-state-{}", self.id).into());
+        let interaction =
+            window.use_keyed_state(state_key, cx, |_, _| InteractionTransition::default());
+        let (prev_state, curr_state) = interaction.read(cx).states();
+        let anim_gen = interaction.read(cx).generation();
+        let is_anim = anim_gen > 0
+            && interaction
+                .read(cx)
+                .is_animating(Duration::from_millis(160));
 
         let rounding = match self.rounded {
             ButtonRounded::None => px(0.0),
@@ -458,43 +466,130 @@ impl RenderOnce for IconButton {
         let tooltip_shortcut = self.shortcut;
         let is_disabled = self.disabled;
         let is_selected = self.selected;
+        let base_bg = self
+            .background
+            .map(Hsla::from)
+            .unwrap_or_else(transparent_black);
+        let hover_bg = Hsla::from(surface_hover);
+        let pressed_bg = hover_bg.opacity(0.78);
+        let idle_fg = Hsla::from(icon_color);
+        let active_fg = Hsla::from(text_color);
+
+        let colors_for = |state: InteractiveState| -> (Hsla, Hsla) {
+            if is_selected {
+                return (hover_bg, active_fg);
+            }
+            if is_disabled {
+                return (base_bg, idle_fg);
+            }
+            match state {
+                InteractiveState::Idle => (base_bg, idle_fg),
+                InteractiveState::Hovered => (hover_bg, active_fg),
+                InteractiveState::Pressed => (pressed_bg, active_fg),
+            }
+        };
+
+        let (from_bg, from_fg) = colors_for(prev_state);
+        let (to_bg, to_fg) = colors_for(curr_state);
 
         let w = self.width.unwrap_or(self.size);
         let h = self.height.unwrap_or(self.size);
+        let icon_path = self.icon_path;
+        let icon_size = self.icon_size;
+        let id = self.id;
+
+        let visual = if !is_anim {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(rounding)
+                .bg(to_bg)
+                .when(is_selected, |this| this.border_1().border_color(text_color))
+                .child(
+                    svg()
+                        .path(icon_path)
+                        .w(icon_size)
+                        .h(icon_size)
+                        .text_color(to_fg),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .size_full()
+                .with_animation(
+                    ElementId::Name(format!("icon-btn-anim-{id}-{anim_gen}").into()),
+                    Animation::new(Duration::from_millis(160))
+                        .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                    move |el, delta| {
+                        el.flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(rounding)
+                            .bg(lerp_hsla(from_bg, to_bg, delta))
+                            .when(is_selected, |this| this.border_1().border_color(text_color))
+                            .child(
+                                svg()
+                                    .path(icon_path.clone())
+                                    .w(icon_size)
+                                    .h(icon_size)
+                                    .text_color(lerp_hsla(from_fg, to_fg, delta)),
+                            )
+                    },
+                )
+                .into_any_element()
+        };
 
         let mut el = div()
-            .id(self.id)
-            .group(group_name.clone())
-            .flex()
-            .items_center()
-            .justify_center()
+            .id(id)
             .w(w)
             .h(h)
             .rounded(rounding)
-            .when_some(self.background, |this, background| this.bg(background))
-            .when(is_selected, |this| {
-                this.bg(surface_hover).border_1().border_color(text_color)
-            })
-            .when(!is_disabled && !is_selected, |this| {
-                this.cursor_pointer().hover(move |s| s.bg(surface_hover))
-            })
-            .when(!is_disabled && is_selected, |this| this.cursor_pointer())
+            .when(!is_disabled, |this| this.cursor_pointer())
             .when(is_disabled, |this| this.opacity(0.4).cursor_not_allowed())
-            .child(
-                svg()
-                    .path(self.icon_path)
-                    .w(self.icon_size)
-                    .h(self.icon_size)
-                    .text_color(icon_color)
-                    .when(!is_disabled, |this| {
-                        this.group_hover(group_name, move |s| s.text_color(text_color))
-                    }),
-            );
+            .child(visual);
 
-        if !is_disabled && let Some(on_click) = self.on_click {
-            el = el.on_click(move |e, window, cx| {
-                on_click(e, window, cx);
-            });
+        if !is_disabled {
+            let hover_state = interaction.clone();
+            let down_state = interaction.clone();
+            let up_state = interaction.clone();
+            let out_state = interaction;
+            el = el
+                .on_hover(move |hovered: &bool, _window, cx| {
+                    hover_state.update(cx, |s, cx| {
+                        if s.set_hovered(*hovered) {
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
+                    down_state.update(cx, |s, cx| {
+                        if s.set_pressed(true) {
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_mouse_up(MouseButton::Left, move |_, _window, cx| {
+                    up_state.update(cx, |s, cx| {
+                        if s.set_pressed(false) {
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_mouse_up_out(MouseButton::Left, move |_, _window, cx| {
+                    out_state.update(cx, |s, cx| {
+                        if s.set_pressed(false) {
+                            cx.notify();
+                        }
+                    });
+                });
+
+            if let Some(on_click) = self.on_click {
+                el = el.on_click(move |e, window, cx| {
+                    on_click(e, window, cx);
+                });
+            }
         }
 
         if let Some(label) = tooltip_label {

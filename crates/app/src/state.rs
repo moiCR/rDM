@@ -15,6 +15,7 @@ use rdm_core::{
 use uuid::Uuid;
 
 use crate::{
+    components::toaster::{NotifyType, ToasterExt},
     lang::ActiveLang,
     modals::NewDownloadModal,
     notifications::{NotificationKind, NotificationsModel, notify_entity},
@@ -485,6 +486,14 @@ impl TasksModel {
                     }
                     _ => None,
                 };
+                if !silent && matches!(&status, UpdaterStatus::UpToDate) {
+                    let title = cx.lang().get("toast.up_to_date");
+                    let desc = cx.lang().get_with(
+                        "toast.up_to_date_desc",
+                        &[("version", rdm_core::updater::current_version())],
+                    );
+                    cx.toast(NotifyType::Success, title, desc).send();
+                }
                 this.updater_status = status;
                 if let Some(event) = update_event {
                     this.emit_notifications(vec![event], cx);
@@ -589,30 +598,45 @@ impl TasksModel {
         };
         let os_enabled = self.core.config().ui_config().system_notifications;
         for kind in events {
-            let (title, body) = match &kind {
+            let (toast_kind, (title, body)) = match &kind {
                 NotificationKind::DownloadStarted { file_name, .. } => (
-                    cx.lang().get("notifications.download_started").to_string(),
-                    file_name.clone(),
+                    None,
+                    (
+                        cx.lang().get("notifications.download_started").to_string(),
+                        file_name.clone(),
+                    ),
                 ),
                 NotificationKind::DownloadCompleted { file_name, .. } => (
-                    cx.lang()
-                        .get("notifications.download_completed")
-                        .to_string(),
-                    file_name.clone(),
+                    Some(NotifyType::Success),
+                    (
+                        cx.lang()
+                            .get("notifications.download_completed")
+                            .to_string(),
+                        file_name.clone(),
+                    ),
                 ),
                 NotificationKind::DownloadFailed {
                     file_name, error, ..
                 } => (
-                    cx.lang().get("notifications.download_failed").to_string(),
-                    format!("{file_name}: {error}"),
+                    Some(NotifyType::Error),
+                    (
+                        cx.lang().get("notifications.download_failed").to_string(),
+                        format!("{file_name}: {error}"),
+                    ),
                 ),
                 NotificationKind::UpdateAvailable { info } => (
-                    cx.lang().get("notifications.update_available").to_string(),
-                    cx.lang()
-                        .get_with("titlebar.update_available", &[("version", &info.version)])
-                        .to_string(),
+                    Some(NotifyType::Info),
+                    (
+                        cx.lang().get("notifications.update_available").to_string(),
+                        cx.lang()
+                            .get_with("titlebar.update_available", &[("version", &info.version)])
+                            .to_string(),
+                    ),
                 ),
             };
+            if let Some(toast_type) = toast_kind {
+                cx.toast(toast_type, title.clone(), body.clone()).send();
+            }
             notify_entity(&notifications, kind, title, body, os_enabled, cx);
         }
     }

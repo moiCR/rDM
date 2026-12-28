@@ -1,50 +1,89 @@
 use gpui::{prelude::FluentBuilder as _, *};
+use gpui_pages::PageManager;
 
-use crate::{layout::sidebar_item::NavigationItem, modals::SettingsModalState, theme::ActiveTheme};
+use crate::{
+    components::{UpdateBanner, fade_reveal},
+    layout::sidebar_item::{NavigationItem, SidebarItem},
+    modals::SettingsModalState,
+    theme::ActiveTheme,
+};
 
-#[derive(IntoElement)]
-pub(crate) struct Sidebar;
+pub struct Sidebar {
+    top_items: Vec<Entity<SidebarItem>>,
+    bottom_items: Vec<Entity<SidebarItem>>,
+    update_banner: Entity<UpdateBanner>,
+}
 
-impl RenderOnce for Sidebar {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let active = NavigationItem::active(window, cx);
+impl Sidebar {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let top_items = vec![
+            cx.new(|_| SidebarItem::new(NavigationItem::Dashboard)),
+            cx.new(|_| SidebarItem::new(NavigationItem::Downloads)),
+        ];
+        let bottom_items = vec![
+            cx.new(|_| SidebarItem::new(NavigationItem::Notifications)),
+            cx.new(|_| SidebarItem::new(NavigationItem::Settings)),
+        ];
+        let update_banner = cx.new(UpdateBanner::new);
+
+        Self {
+            top_items,
+            bottom_items,
+            update_banner,
+        }
+    }
+
+    pub fn bind_router(&mut self, manager: &Entity<PageManager>, cx: &mut Context<Self>) {
+        for item in self.top_items.iter().chain(self.bottom_items.iter()) {
+            item.update(cx, |item, cx| item.bind_router(manager, cx));
+        }
+    }
+}
+
+impl Render for Sidebar {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let top_children = self.top_items.iter().enumerate().map(|(idx, item)| {
+            fade_reveal(
+                ElementId::Name(format!("sidebar-reveal-{}", item.read(_cx).id()).into()),
+                (idx as u64) * 60,
+                300,
+                -8.0,
+                item.clone(),
+            )
+        });
+        let bottom_children = self.bottom_items.iter().enumerate().map(|(idx, item)| {
+            fade_reveal(
+                ElementId::Name(format!("sidebar-reveal-{}", item.read(_cx).id()).into()),
+                ((idx + 2) as u64) * 60,
+                300,
+                -8.0,
+                item.clone(),
+            )
+        });
 
         div()
             .flex()
             .flex_col()
             .w(px(200.0))
             .h_full()
-            .px_4()
-            .pb_5()
+            .px_3()
+            .pb_4()
             .child(
                 div()
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .pt_4()
-                    .gap_3()
-                    .child(
-                        NavigationItem::Dashboard
-                            .sidebar_button(active == Some(NavigationItem::Dashboard), cx),
-                    )
-                    .child(
-                        NavigationItem::Downloads
-                            .sidebar_button(active == Some(NavigationItem::Downloads), cx),
-                    ),
+                    .pt_3()
+                    .gap_1()
+                    .children(top_children),
             )
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .child(
-                        NavigationItem::Notifications
-                            .sidebar_button(active == Some(NavigationItem::Notifications), cx),
-                    )
-                    .child(
-                        NavigationItem::Settings
-                            .sidebar_button(active == Some(NavigationItem::Settings), cx),
-                    ),
+                    .gap_1()
+                    .child(self.update_banner.clone())
+                    .children(bottom_children),
             )
     }
 }

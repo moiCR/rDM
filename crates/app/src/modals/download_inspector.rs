@@ -7,6 +7,7 @@ use crate::{
     components::{
         Button, ButtonVariants, IconButton, Modal, ProgressBar,
         download_card::{format_bytes, task_progress_percent, truncate_file_name},
+        toaster::{NotifyType, ToasterExt},
     },
     lang::ActiveLang,
     modals::DeleteDownloadModalState,
@@ -459,6 +460,9 @@ impl RenderOnce for DownloadInspectorModal {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
                                                 url_copy.clone(),
                                             ));
+                                            let title = cx.lang().get("toast.url_copied");
+                                            let desc = cx.lang().get("toast.url_copied_desc");
+                                            cx.toast(NotifyType::Info, title, desc).send();
                                         }),
                                 ),
                         ),
@@ -557,6 +561,13 @@ impl RenderOnce for DownloadInspectorModal {
                                                                     reason_copy.clone(),
                                                                 ),
                                                             );
+                                                            let title =
+                                                                cx.lang().get("toast.error_copied");
+                                                            let desc = cx
+                                                                .lang()
+                                                                .get("toast.error_copied_desc");
+                                                            cx.toast(NotifyType::Info, title, desc)
+                                                                .send();
                                                         }),
                                                     ),
                                             )

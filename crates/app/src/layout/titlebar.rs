@@ -1,8 +1,12 @@
-use gpui::prelude::FluentBuilder;
-use gpui::*;
+use std::time::Duration;
+
+use gpui::{prelude::FluentBuilder as _, *};
 
 use crate::{
-    components::IconButton,
+    components::{
+        IconButton,
+        transition::{InteractionTransition, InteractiveState, lerp_hsla},
+    },
     lang::ActiveLang,
     layout::toggle_sidebar,
     modals::{NewDownloadModal, SettingsModalState, SettingsTab},
@@ -10,39 +14,91 @@ use crate::{
     theme::ActiveTheme,
 };
 
-#[derive(IntoElement)]
-pub struct Titlebar {
+pub const TITLEBAR_HEIGHT: f32 = 44.0;
+const CONTROL_WIDTH: f32 = 44.0;
+const ICON_SIZE: f32 = 13.0;
+const MACOS_TRAFFIC_LIGHT_PADDING: f32 = 80.0;
+const ANIM_DURATION: Duration = Duration::from_millis(140);
+
+pub struct TitleBar {
     show_sidebar_toggle: bool,
+    min_button: Entity<WindowControlButton>,
+    max_button: Entity<WindowControlButton>,
+    close_button: Entity<WindowControlButton>,
 }
 
-impl Titlebar {
-    pub fn new() -> Self {
+impl TitleBar {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let min_button = cx.new(|_| {
+            WindowControlButton::new(
+                "window-min",
+                "icons/window_minimize.svg",
+                WindowControlArea::Min,
+                false,
+                |window, _cx| {
+                    window.minimize_window();
+                },
+            )
+        });
+
+        let max_button = cx.new(|_| {
+            WindowControlButton::new(
+                "window-max",
+                "icons/window_maximize.svg",
+                WindowControlArea::Max,
+                false,
+                |window, _cx| {
+                    window.zoom_window();
+                },
+            )
+        });
+
+        let close_button = cx.new(|_| {
+            WindowControlButton::new(
+                "window-close",
+                "icons/x.svg",
+                WindowControlArea::Close,
+                true,
+                |window, _cx| {
+                    window.remove_window();
+                },
+            )
+        });
+
         Self {
             show_sidebar_toggle: true,
+            min_button,
+            max_button,
+            close_button,
         }
     }
 
-    pub(crate) fn sidebar_toggle(mut self, show: bool) -> Self {
+    pub(crate) fn set_show_sidebar_toggle(&mut self, show: bool) {
         self.show_sidebar_toggle = show;
-        self
     }
 }
 
-impl Default for Titlebar {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+impl Render for TitleBar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_macos = cfg!(target_os = "macos");
+        let is_linux = cfg!(target_os = "linux");
 
-impl RenderOnce for Titlebar {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let show_window_controls = !is_macos
+            && (!is_linux || matches!(window.window_decorations(), Decorations::Client { .. }));
+
+        let max_icon = if window.is_maximized() {
+            "icons/window_restore.svg"
+        } else {
+            "icons/window_maximize.svg"
+        };
+        self.max_button.update(cx, |btn, _| btn.set_icon(max_icon));
+
         let background = cx.theme().background();
-        let surface_hover = cx.theme().surface_hover();
-        let text_color = cx.theme().text_color();
         let text_muted = cx.theme().text_muted();
-        let error = cx.theme().error();
-        let show_window_controls = !cfg!(target_os = "linux")
-            || matches!(window.window_decorations(), Decorations::Client { .. });
+        let accent = cx.theme().accent();
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
+        self.close_button
+            .update(cx, |btn, _| btn.set_top_right_radius(radii.top_right));
 
         let updater_status = cx.tasks_model().read(cx).updater_status().clone();
         let update_badge = match updater_status {
@@ -70,15 +126,20 @@ impl RenderOnce for Titlebar {
             UpdaterStatus::Installing { .. } => Some((cx.lang().get("titlebar.installing"), true)),
             _ => None,
         };
-        let accent = cx.theme().accent();
-        let radii = gpui_kit::component::window_corner_radii(window, cx);
+
+        let left_padding = if is_macos && !window.is_fullscreen() {
+            px(MACOS_TRAFFIC_LIGHT_PADDING)
+        } else {
+            px(16.0)
+        };
 
         div()
             .flex()
             .items_center()
             .justify_between()
-            .h_12()
+            .h(px(TITLEBAR_HEIGHT))
             .w_full()
+            .flex_shrink_0()
             .rounded_tl(radii.top_left)
             .rounded_tr(radii.top_right)
             .bg(background)
@@ -89,7 +150,8 @@ impl RenderOnce for Titlebar {
                     .flex()
                     .items_center()
                     .gap_1p5()
-                    .px_4()
+                    .pl(left_padding)
+                    .pr_4()
                     .h_full()
                     .flex_shrink_0()
                     .children(self.show_sidebar_toggle.then(|| {
@@ -110,47 +172,51 @@ impl RenderOnce for Titlebar {
                 div()
                     .id("titlebar-drag")
                     .window_control_area(WindowControlArea::Drag)
-                    .when(
-                        cfg!(target_os = "linux") && show_window_controls,
-                        |element| {
-                            let should_move = window.use_state(cx, |_, _| false);
-                            element
-                                .on_mouse_down_out(
-                                    window.listener_for(&should_move, |should_move, _, _, _| {
-                                        *should_move = false
-                                    }),
-                                )
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    window.listener_for(
-                                        &should_move,
-                                        |should_move, event: &MouseDownEvent, window, _| {
-                                            *should_move = event.click_count == 1;
-                                            if event.click_count == 2 {
-                                                window.zoom_window();
-                                            }
-                                        },
-                                    ),
-                                )
-                                .on_mouse_up(
-                                    MouseButton::Left,
-                                    window.listener_for(&should_move, |should_move, _, _, _| {
-                                        *should_move = false;
-                                    }),
-                                )
-                                .on_mouse_move(window.listener_for(
+                    .when(!is_linux, |element| {
+                        element.on_mouse_down(MouseButton::Left, |event, window, _cx| {
+                            if event.click_count == 2 {
+                                window.titlebar_double_click();
+                            }
+                        })
+                    })
+                    .when(is_linux && show_window_controls, |element| {
+                        let should_move = window.use_state(cx, |_, _| false);
+                        element
+                            .on_mouse_down_out(
+                                window.listener_for(&should_move, |should_move, _, _, _| {
+                                    *should_move = false
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                window.listener_for(
                                     &should_move,
-                                    |should_move, event: &MouseMoveEvent, window, _| {
-                                        if *should_move {
-                                            *should_move = false;
-                                            if event.pressed_button == Some(MouseButton::Left) {
-                                                window.start_window_move();
-                                            }
+                                    |should_move, event: &MouseDownEvent, window, _| {
+                                        *should_move = event.click_count == 1;
+                                        if event.click_count == 2 {
+                                            window.zoom_window();
                                         }
                                     },
-                                ))
-                        },
-                    )
+                                ),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                window.listener_for(&should_move, |should_move, _, _, _| {
+                                    *should_move = false;
+                                }),
+                            )
+                            .on_mouse_move(window.listener_for(
+                                &should_move,
+                                |should_move, event: &MouseMoveEvent, window, _| {
+                                    if *should_move {
+                                        *should_move = false;
+                                        if event.pressed_button == Some(MouseButton::Left) {
+                                            window.start_window_move();
+                                        }
+                                    }
+                                },
+                            ))
+                    })
                     .flex()
                     .items_center()
                     .flex_1()
@@ -183,7 +249,7 @@ impl RenderOnce for Titlebar {
                     .child(
                         svg()
                             .path(if is_downloading {
-                                "icons/loader.svg"
+                                "icons/refresh.svg"
                             } else {
                                 "icons/download.svg"
                             })
@@ -199,80 +265,174 @@ impl RenderOnce for Titlebar {
                         .items_center()
                         .h_full()
                         .flex_shrink_0()
-                        .child(
-                            div()
-                                .id("window-min")
-                                .group("window-min")
-                                .window_control_area(WindowControlArea::Min)
-                                .when(cfg!(target_os = "linux"), |element| {
-                                    element.on_click(|_, window, _| window.minimize_window())
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .w(px(46.0))
-                                .h_full()
-                                .hover(move |style| style.bg(surface_hover))
-                                .child(
-                                    svg()
-                                        .path("icons/minus.svg")
-                                        .size_3p5()
-                                        .text_color(text_muted)
-                                        .group_hover("window-min", move |style| {
-                                            style.text_color(text_color)
-                                        }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("window-max")
-                                .group("window-max")
-                                .window_control_area(WindowControlArea::Max)
-                                .when(cfg!(target_os = "linux"), |element| {
-                                    element.on_click(|_, window, _| window.zoom_window())
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .w(px(46.0))
-                                .h_full()
-                                .hover(move |style| style.bg(surface_hover))
-                                .child(
-                                    svg()
-                                        .path("icons/square.svg")
-                                        .size_3()
-                                        .text_color(text_muted)
-                                        .group_hover("window-max", move |style| {
-                                            style.text_color(text_color)
-                                        }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("window-close")
-                                .group("window-close")
-                                .window_control_area(WindowControlArea::Close)
-                                .when(cfg!(target_os = "linux"), |element| {
-                                    element.on_click(|_, window, _| window.remove_window())
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .w(px(46.0))
-                                .h_full()
-                                .rounded_tr(radii.top_right)
-                                .hover(move |style| style.bg(error))
-                                .child(
-                                    svg()
-                                        .path("icons/x.svg")
-                                        .size_3p5()
-                                        .text_color(text_muted)
-                                        .group_hover("window-close", |style| {
-                                            style.text_color(rgb(0xffffff))
-                                        }),
-                                ),
-                        ),
+                        .child(self.min_button.clone())
+                        .child(self.max_button.clone())
+                        .child(self.close_button.clone()),
                 )
             })
+    }
+}
+
+struct WindowControlButton {
+    id: &'static str,
+    icon: SharedString,
+    area: WindowControlArea,
+    is_close: bool,
+    top_right_radius: Pixels,
+    interaction: InteractionTransition,
+    prev_state: Option<InteractiveState>,
+    curr_state: InteractiveState,
+    anim_gen: usize,
+    on_press: fn(&mut Window, &mut App),
+}
+
+impl WindowControlButton {
+    fn new(
+        id: &'static str,
+        icon: &'static str,
+        area: WindowControlArea,
+        is_close: bool,
+        on_press: fn(&mut Window, &mut App),
+    ) -> Self {
+        Self {
+            id,
+            icon: SharedString::from(icon),
+            area,
+            is_close,
+            top_right_radius: px(0.0),
+            interaction: InteractionTransition::default(),
+            prev_state: None,
+            curr_state: InteractiveState::Idle,
+            anim_gen: 0,
+            on_press,
+        }
+    }
+
+    fn set_icon(&mut self, icon: &'static str) {
+        if self.icon.as_ref() != icon {
+            self.icon = SharedString::from(icon);
+        }
+    }
+
+    fn set_top_right_radius(&mut self, radius: Pixels) {
+        self.top_right_radius = radius;
+    }
+
+    fn colors_for(&self, state: InteractiveState, cx: &App) -> (Hsla, Hsla) {
+        let theme = cx.theme();
+        let idle_fg = Hsla::from(theme.color_muted());
+        match (self.is_close, state) {
+            (_, InteractiveState::Idle) => (transparent_black(), idle_fg),
+            (true, InteractiveState::Hovered) => (
+                Hsla::from(theme.danger()).opacity(0.18),
+                Hsla::from(theme.danger()),
+            ),
+            (true, InteractiveState::Pressed) => (
+                Hsla::from(theme.danger()).opacity(0.30),
+                Hsla::from(theme.danger()),
+            ),
+            (false, InteractiveState::Hovered) => {
+                (Hsla::from(theme.bg_hover()), Hsla::from(theme.color()))
+            }
+            (false, InteractiveState::Pressed) => {
+                (Hsla::from(theme.bg_active()), Hsla::from(theme.color()))
+            }
+        }
+    }
+}
+
+impl Render for WindowControlButton {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (_, next_state) = self.interaction.states();
+        if self.prev_state.is_none() {
+            self.prev_state = Some(next_state);
+            self.curr_state = next_state;
+        } else if self.curr_state != next_state {
+            self.prev_state = Some(self.curr_state);
+            self.curr_state = next_state;
+            self.anim_gen += 1;
+        }
+
+        let (from_bg, from_fg) = self.colors_for(self.prev_state.unwrap_or(next_state), cx);
+        let (to_bg, to_fg) = self.colors_for(next_state, cx);
+        let icon = self.icon.clone();
+        let generation = self.anim_gen;
+        let is_anim = generation > 0 && self.interaction.is_animating(ANIM_DURATION);
+        let radius = self.top_right_radius;
+
+        let visual = if !is_anim {
+            div()
+                .size_full()
+                .rounded_tr(radius)
+                .bg(to_bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(svg().path(icon).size(px(ICON_SIZE)).text_color(to_fg))
+                .into_any_element()
+        } else {
+            div()
+                .size_full()
+                .rounded_tr(radius)
+                .with_animation(
+                    ElementId::Name(format!("{}-anim-{generation}", self.id).into()),
+                    Animation::new(ANIM_DURATION).with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                    move |el, delta| {
+                        el.bg(lerp_hsla(from_bg, to_bg, delta))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                svg()
+                                    .path(icon.clone())
+                                    .size(px(ICON_SIZE))
+                                    .text_color(lerp_hsla(from_fg, to_fg, delta)),
+                            )
+                    },
+                )
+                .into_any_element()
+        };
+
+        let on_press = self.on_press;
+        div()
+            .id(self.id)
+            .w(px(CONTROL_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .cursor_pointer()
+            .window_control_area(self.area)
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if this.interaction.set_hovered(*hovered) {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    let _ = this.interaction.set_pressed(true);
+                    if !cfg!(target_os = "windows") {
+                        cx.stop_propagation();
+                        (on_press)(window, cx);
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.interaction.set_pressed(false) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.interaction.set_pressed(false) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(visual)
     }
 }

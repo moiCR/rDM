@@ -1,9 +1,17 @@
+use std::time::Duration;
+
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_kit::base::Button;
-use gpui_pages::router;
+use gpui_pages::{PageManager, router};
 
 use crate::{
-    components::ActionTooltip, lang::ActiveLang, modals::SettingsModalState, state::CoreContext,
+    components::{
+        ActionTooltip,
+        transition::{InteractionTransition, InteractiveState, lerp_f32, lerp_hsla},
+    },
+    lang::ActiveLang,
+    modals::SettingsModalState,
+    state::CoreContext,
     theme::ActiveTheme,
 };
 
@@ -23,7 +31,7 @@ impl NavigationItem {
         Self::Settings,
     ];
 
-    fn key(self) -> &'static str {
+    pub(super) fn key(self) -> &'static str {
         match self {
             Self::Dashboard => "navigation.dashboard",
             Self::Downloads => "navigation.downloads",
@@ -32,7 +40,16 @@ impl NavigationItem {
         }
     }
 
-    fn icon(self) -> &'static str {
+    pub(super) fn path(self) -> Option<&'static str> {
+        match self {
+            Self::Dashboard => Some("/"),
+            Self::Downloads => Some("/downloads"),
+            Self::Notifications => Some("/notifications"),
+            Self::Settings => None,
+        }
+    }
+
+    pub(super) fn icon(self) -> &'static str {
         match self {
             Self::Dashboard => "icons/dashboard.svg",
             Self::Downloads => "icons/download.svg",
@@ -62,19 +79,14 @@ impl NavigationItem {
         }
     }
 
-    fn activate(self, window: &mut Window, cx: &mut App) {
-        let path = match self {
-            Self::Dashboard => "/",
-            Self::Downloads => "/downloads",
-            Self::Notifications => "/notifications",
-            Self::Settings => {
-                cx.set_global(SettingsModalState {
-                    open: true,
-                    ..Default::default()
-                });
-                window.refresh();
-                return;
-            }
+    pub(super) fn activate(self, window: &mut Window, cx: &mut App) {
+        let Some(path) = self.path() else {
+            cx.set_global(SettingsModalState {
+                open: true,
+                ..Default::default()
+            });
+            window.refresh();
+            return;
         };
 
         if let Some(manager) = router(window, cx) {
@@ -86,65 +98,6 @@ impl NavigationItem {
                 }
             });
         }
-    }
-
-    pub(super) fn sidebar_button(self, active: bool, cx: &App) -> Button {
-        let theme = cx.theme();
-        let text = theme.text_color();
-        let color = if active { text } else { theme.text_muted() };
-
-        let unread = if self == Self::Notifications {
-            cx.notifications().read(cx).unread_count()
-        } else {
-            0
-        };
-        let accent = theme.accent();
-
-        Button::new(self.key())
-            .group(self.key())
-            .accessibility_label(cx.lang().get(self.key()))
-            .w_full()
-            .justify_start()
-            .gap_2p5()
-            .py_2()
-            .px_1()
-            .cursor_pointer()
-            .text_size(px(18.0))
-            .line_height(relative(1.2))
-            .font_weight(if active {
-                FontWeight::BOLD
-            } else {
-                FontWeight::MEDIUM
-            })
-            .text_color(color)
-            .hover(move |style| style.text_color(text))
-            .on_click(move |_, window, cx| self.activate(window, cx))
-            .child(
-                svg()
-                    .path(self.icon())
-                    .size_4()
-                    .flex_shrink_0()
-                    .text_color(color)
-                    .group_hover(self.key(), move |style| style.text_color(text)),
-            )
-            .child(div().flex_1().truncate().child(cx.lang().get(self.key())))
-            .when(unread > 0, |button| {
-                button.child(
-                    div()
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded_full()
-                        .bg(accent.opacity(0.18))
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(accent)
-                        .child(if unread > 99 {
-                            "99+".to_string()
-                        } else {
-                            unread.to_string()
-                        }),
-                )
-            })
     }
 
     pub(super) fn dock_button(
@@ -175,5 +128,274 @@ impl NavigationItem {
                         icon.group_hover(self.key(), move |style| style.text_color(hover_color))
                     }),
             )
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SidebarVisual {
+    bg: Hsla,
+    text: Hsla,
+    icon: Hsla,
+    indicator_bg: Hsla,
+    indicator_h: f32,
+}
+
+impl SidebarVisual {
+    fn lerp(from: Self, to: Self, t: f32) -> Self {
+        Self {
+            bg: lerp_hsla(from.bg, to.bg, t),
+            text: lerp_hsla(from.text, to.text, t),
+            icon: lerp_hsla(from.icon, to.icon, t),
+            indicator_bg: lerp_hsla(from.indicator_bg, to.indicator_bg, t),
+            indicator_h: lerp_f32(from.indicator_h, to.indicator_h, t),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ItemStateKey {
+    interaction: InteractiveState,
+    active: bool,
+}
+
+pub(super) struct SidebarItem {
+    item: NavigationItem,
+    interaction: InteractionTransition,
+    prev_key: Option<ItemStateKey>,
+    curr_key: Option<ItemStateKey>,
+    anim_gen: usize,
+    _router_sub: Option<Subscription>,
+}
+
+impl SidebarItem {
+    pub(super) fn new(item: NavigationItem) -> Self {
+        Self {
+            item,
+            interaction: InteractionTransition::default(),
+            prev_key: None,
+            curr_key: None,
+            anim_gen: 0,
+            _router_sub: None,
+        }
+    }
+
+    pub(super) fn id(&self) -> &'static str {
+        self.item.key()
+    }
+
+    pub(super) fn bind_router(&mut self, manager: &Entity<PageManager>, cx: &mut Context<Self>) {
+        self._router_sub = Some(cx.observe(manager, |_, _, cx| cx.notify()));
+    }
+
+    fn visual_for(&self, key: ItemStateKey, cx: &App) -> SidebarVisual {
+        let theme = cx.theme();
+        let is_dark = cx.is_dark();
+
+        if key.active {
+            return SidebarVisual {
+                bg: Hsla::from(theme.bg_active()).opacity(if is_dark { 0.72 } else { 0.55 }),
+                text: Hsla::from(theme.color()),
+                icon: Hsla::from(theme.color_alt()),
+                indicator_bg: Hsla::from(theme.accent()),
+                indicator_h: 18.0,
+            };
+        }
+
+        match key.interaction {
+            InteractiveState::Idle => SidebarVisual {
+                bg: transparent_black(),
+                text: Hsla::from(theme.color_muted()),
+                icon: Hsla::from(theme.color_muted()).opacity(0.85),
+                indicator_bg: Hsla::from(theme.accent()).opacity(0.0),
+                indicator_h: 0.0,
+            },
+            InteractiveState::Hovered => SidebarVisual {
+                bg: Hsla::from(theme.bg_hover()).opacity(if is_dark { 0.55 } else { 0.75 }),
+                text: Hsla::from(theme.color()),
+                icon: Hsla::from(theme.color()),
+                indicator_bg: Hsla::from(theme.accent()).opacity(0.0),
+                indicator_h: 0.0,
+            },
+            InteractiveState::Pressed => SidebarVisual {
+                bg: Hsla::from(theme.bg_active()).opacity(if is_dark { 0.70 } else { 0.60 }),
+                text: Hsla::from(theme.color()),
+                icon: Hsla::from(theme.color()),
+                indicator_bg: Hsla::from(theme.accent()).opacity(0.45),
+                indicator_h: 6.0,
+            },
+        }
+    }
+
+    fn build_row(
+        visual: SidebarVisual,
+        icon_path: &'static str,
+        label: SharedString,
+        is_active: bool,
+        unread: usize,
+        accent: Hsla,
+    ) -> Div {
+        div()
+            .relative()
+            .w_full()
+            .h(px(40.0))
+            .px(px(12.0))
+            .rounded(px(12.0))
+            .bg(visual.bg)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px((40.0 - visual.indicator_h) * 0.5))
+                    .w(px(3.0))
+                    .h(px(visual.indicator_h))
+                    .rounded_full()
+                    .bg(visual.indicator_bg),
+            )
+            .child(
+                svg()
+                    .path(icon_path)
+                    .size(px(17.0))
+                    .flex_shrink_0()
+                    .text_color(visual.icon),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .font_weight(if is_active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(visual.text)
+                    .child(label),
+            )
+            .when(unread > 0, |row| {
+                row.child(
+                    div()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_full()
+                        .bg(accent.opacity(0.18))
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(accent)
+                        .child(if unread > 99 {
+                            "99+".to_string()
+                        } else {
+                            unread.to_string()
+                        }),
+                )
+            })
+    }
+}
+
+impl Render for SidebarItem {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_active = NavigationItem::active(window, cx) == Some(self.item);
+
+        let (_, curr_state) = self.interaction.states();
+        let next_key = ItemStateKey {
+            interaction: if is_active {
+                InteractiveState::Idle
+            } else {
+                curr_state
+            },
+            active: is_active,
+        };
+
+        match self.curr_key {
+            None => {
+                self.prev_key = Some(next_key);
+                self.curr_key = Some(next_key);
+            }
+            Some(curr) if curr != next_key => {
+                self.prev_key = Some(curr);
+                self.curr_key = Some(next_key);
+                self.anim_gen += 1;
+            }
+            Some(_) => {}
+        }
+
+        let from = self.visual_for(self.prev_key.unwrap_or(next_key), cx);
+        let to = self.visual_for(next_key, cx);
+        let label = self.item.label(cx);
+        let icon_path = self.item.icon();
+        let generation = self.anim_gen;
+        let accent = Hsla::from(cx.theme().accent());
+        let unread = if self.item == NavigationItem::Notifications {
+            cx.notifications().read(cx).unread_count()
+        } else {
+            0
+        };
+
+        let visual_el = if generation == 0 {
+            Self::build_row(to, icon_path, label, is_active, unread, accent).into_any_element()
+        } else {
+            div()
+                .w_full()
+                .with_animation(
+                    ElementId::Name(format!("{}-anim-{generation}", self.item.key()).into()),
+                    Animation::new(Duration::from_millis(220))
+                        .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                    move |el, delta| {
+                        let visual = SidebarVisual::lerp(from, to, delta);
+                        el.child(Self::build_row(
+                            visual,
+                            icon_path,
+                            label.clone(),
+                            is_active,
+                            unread,
+                            accent,
+                        ))
+                    },
+                )
+                .into_any_element()
+        };
+
+        let item = self.item;
+        div()
+            .id(self.item.key())
+            .w_full()
+            .cursor_pointer()
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if this.interaction.set_hovered(*hovered) {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.interaction.set_pressed(true) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.interaction.set_pressed(false) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.interaction.set_pressed(false) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_click(move |_, window, cx| {
+                item.activate(window, cx);
+            })
+            .child(visual_el)
     }
 }

@@ -1,10 +1,15 @@
+use std::time::Duration;
+
 use gpui::*;
 pub use gpui_kit::component::input::{
     Input, InputContent, InputContentType, InputEditsEvent, InputEvent, InputState, NumberInput,
     NumberInputEvent, NumberStep, StepAction,
 };
 
-use crate::theme::ActiveTheme;
+use crate::{
+    components::transition::{StateTransition, lerp_hsla},
+    theme::ActiveTheme,
+};
 
 pub fn themed_input(state: &Entity<InputState>, cx: &App) -> Input {
     let input = Input::new(state);
@@ -100,8 +105,30 @@ impl RenderOnce for TextInput {
             .bg
             .or_else(|| theme.input_background())
             .unwrap_or_else(|| theme.surface());
-        let border = self.border_color.unwrap_or_else(|| cx.theme().border());
-        let text_color = self.text_color.unwrap_or_else(|| cx.theme().text_color());
+        let idle_border = Hsla::from(self.border_color.unwrap_or_else(|| theme.border()));
+        let active_border = Hsla::from(theme.border_focus());
+        let text_color = self.text_color.unwrap_or_else(|| theme.text_color());
+        let is_focused = self.state.read(cx).focus_handle(cx).is_focused(window);
+
+        let focus_state = window.use_keyed_state(
+            ElementId::Name(format!("text-input-focus-{}", self.id).into()),
+            cx,
+            |_, _| StateTransition::default(),
+        );
+        let focus_gen = focus_state.update(cx, |s, _| {
+            s.sync(is_focused);
+            s.generation()
+        });
+        let (from_border, to_border) = if is_focused {
+            (idle_border, active_border)
+        } else {
+            (active_border, idle_border)
+        };
+        let (border_w, pad_x) = if is_focused {
+            (px(2.0), px(11.0))
+        } else {
+            (px(1.0), px(12.0))
+        };
 
         if let Some(placeholder) = self.placeholder {
             self.state.update(cx, |s, cx| {
@@ -109,6 +136,7 @@ impl RenderOnce for TextInput {
             });
         }
 
+        let input_id = self.id.clone();
         let mut input = Input::new(&self.state)
             .id(self.id)
             .appearance(false)
@@ -125,12 +153,11 @@ impl RenderOnce for TextInput {
         let mut container = div()
             .flex()
             .items_center()
-            .px_3()
+            .px(pad_x)
             .h(self.height)
             .rounded(self.rounded)
             .bg(bg)
-            .border_1()
-            .border_color(border)
+            .border(border_w)
             .overflow_hidden()
             .child(input);
 
@@ -140,6 +167,16 @@ impl RenderOnce for TextInput {
             container = container.w_full();
         }
 
-        container
+        if focus_gen == 0 {
+            container.border_color(to_border).into_any_element()
+        } else {
+            container
+                .with_animation(
+                    ElementId::Name(format!("text-input-anim-{input_id}-{focus_gen}").into()),
+                    Animation::new(Duration::from_millis(220)),
+                    move |el, delta| el.border_color(lerp_hsla(from_border, to_border, delta)),
+                )
+                .into_any_element()
+        }
     }
 }

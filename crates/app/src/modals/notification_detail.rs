@@ -4,7 +4,10 @@ use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use uuid::Uuid;
 
 use crate::{
-    components::{Button, ButtonVariants, IconButton, Modal},
+    components::{
+        Button, ButtonVariants, IconButton, Modal,
+        toaster::{NotifyType, ToasterExt},
+    },
     lang::ActiveLang,
     notifications::NotificationKind,
     state::CoreContext,
@@ -491,6 +494,18 @@ impl RenderOnce for NotificationDetailModal {
                                                                         error_copy.clone(),
                                                                     ),
                                                                 );
+                                                                let title = cx
+                                                                    .lang()
+                                                                    .get("toast.error_copied");
+                                                                let desc = cx
+                                                                    .lang()
+                                                                    .get("toast.error_copied_desc");
+                                                                cx.toast(
+                                                                    NotifyType::Info,
+                                                                    title,
+                                                                    desc,
+                                                                )
+                                                                .send();
                                                             }),
                                                         ),
                                                 )

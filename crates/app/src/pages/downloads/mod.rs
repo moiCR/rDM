@@ -9,6 +9,7 @@ use crate::{
     components::{
         ActionTooltip, Button, IconButton, ProgressBar,
         download_card::{download_card_surface, format_bytes, task_progress_percent},
+        toaster::{NotifyType, ToasterExt},
         track_card_bounds,
     },
     lang::ActiveLang,
@@ -347,6 +348,9 @@ impl DownloadsPage {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                     url_for_copy.clone(),
                                 ));
+                                let title = cx.lang().get("toast.url_copied");
+                                let desc = cx.lang().get("toast.url_copied_desc");
+                                cx.toast(NotifyType::Info, title, desc).send();
                                 cx.stop_propagation();
                             })
                             .child(url_str),
