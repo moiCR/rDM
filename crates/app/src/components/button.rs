@@ -21,6 +21,7 @@ pub struct PrimaryButton {
     label: SharedString,
     height: f32,
     disabled: bool,
+    is_danger: bool,
     interaction: InteractionTransition,
     on_click: Option<ActionHandler>,
 }
@@ -32,9 +33,15 @@ impl PrimaryButton {
             label: label.into(),
             height: 40.0,
             disabled: false,
+            is_danger: false,
             interaction: InteractionTransition::default(),
             on_click: None,
         }
+    }
+
+    pub fn danger(mut self) -> Self {
+        self.is_danger = true;
+        self
     }
 
     pub fn height(mut self, height: f32) -> Self {
@@ -73,6 +80,14 @@ impl PrimaryButton {
 
     fn bg_for(&self, state: InteractiveState, cx: &App) -> Hsla {
         let theme = cx.theme();
+        if self.is_danger {
+            let base = Hsla::from(theme.danger());
+            return match state {
+                InteractiveState::Idle => base,
+                InteractiveState::Hovered => base.opacity(0.88),
+                InteractiveState::Pressed => base.opacity(0.75),
+            };
+        }
         match state {
             InteractiveState::Idle => Hsla::from(theme.accent()),
             InteractiveState::Hovered => Hsla::from(theme.accent_hover()),
@@ -87,7 +102,11 @@ impl Render for PrimaryButton {
         let from_bg = self.bg_for(prev_state, cx);
         let to_bg = self.bg_for(curr_state, cx);
         let generation = self.interaction.generation();
-        let text_color = cx.theme().accent_fg();
+        let text_color = if self.is_danger {
+            gpui_kit::component::ActiveTheme::theme(&**cx).button_danger_foreground
+        } else {
+            cx.theme().accent_fg().into()
+        };
         let disabled = self.disabled;
         let on_click = self.on_click.clone();
 

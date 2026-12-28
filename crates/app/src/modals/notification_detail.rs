@@ -5,7 +5,8 @@ use uuid::Uuid;
 
 use crate::{
     components::{
-        Button, ButtonVariants, IconButton, Modal,
+        Button, ButtonVariants, IconButton,
+        morph_component::MorphHandle,
         toaster::{NotifyType, ToasterExt},
     },
     lang::ActiveLang,
@@ -13,69 +14,6 @@ use crate::{
     state::CoreContext,
     theme::ActiveTheme,
 };
-
-#[derive(Default, Clone)]
-pub struct NotificationDetailModalState {
-    pub open: bool,
-    pub notification_id: Option<Uuid>,
-    pub morphed_id: Option<Uuid>,
-    pub origin: Option<Bounds<Pixels>>,
-}
-
-impl Global for NotificationDetailModalState {}
-
-impl NotificationDetailModalState {
-    pub fn is_card_morphed(notification_id: Uuid, cx: &App) -> bool {
-        cx.try_global::<Self>()
-            .is_some_and(|state| state.morphed_id == Some(notification_id))
-    }
-
-    pub fn open(
-        notification_id: Uuid,
-        origin: Option<Bounds<Pixels>>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let notifications = cx.notifications().clone();
-        notifications.update(cx, |model, cx| {
-            model.mark_read(notification_id, cx);
-        });
-        cx.set_global(Self {
-            open: true,
-            notification_id: Some(notification_id),
-            morphed_id: origin.map(|_| notification_id),
-            origin,
-        });
-        window.refresh();
-    }
-
-    pub fn close(window: &mut Window, cx: &mut App) {
-        let prev = cx.try_global::<Self>().cloned().unwrap_or_default();
-        cx.set_global(Self {
-            open: false,
-            notification_id: prev.notification_id,
-            morphed_id: prev.morphed_id,
-            origin: prev.origin,
-        });
-        window.blur(cx);
-        window.refresh();
-        if prev.morphed_id.is_some() {
-            let handle = window.window_handle();
-            cx.spawn(async move |cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(180))
-                    .await;
-                cx.update(|cx| {
-                    if cx.try_global::<Self>().is_some_and(|s| !s.open) {
-                        cx.update_global::<Self, _>(|s, _| s.morphed_id = None);
-                        let _ = handle.update(cx, |_, window, _| window.refresh());
-                    }
-                });
-            })
-            .detach();
-        }
-    }
-}
 
 fn format_timestamp(ts: i64) -> String {
     DateTime::from_timestamp(ts, 0)
@@ -99,12 +37,25 @@ struct DetailPalette {
     error: Rgba,
 }
 
-#[derive(IntoElement)]
-pub struct NotificationDetailModal;
+pub struct NotificationDetailView {
+    notification_id: Uuid,
+    morph: MorphHandle,
+    scroll_handle: ScrollHandle,
+    _notif_sub: Subscription,
+}
 
-impl NotificationDetailModal {
-    pub fn new() -> Self {
-        Self
+impl NotificationDetailView {
+    pub fn new(notification_id: Uuid, morph: MorphHandle, cx: &mut Context<Self>) -> Self {
+        let notifications = cx.notifications().clone();
+        let _notif_sub = cx.observe(&notifications, |_, _, cx| {
+            cx.notify();
+        });
+        Self {
+            notification_id,
+            morph,
+            scroll_handle: ScrollHandle::new(),
+            _notif_sub,
+        }
     }
 
     fn card(palette: DetailPalette) -> Div {
@@ -142,6 +93,7 @@ impl NotificationDetailModal {
         title: SharedString,
         status_color: Option<Rgba>,
         palette: DetailPalette,
+        morph: MorphHandle,
         cx: &App,
     ) -> impl IntoElement {
         div()
@@ -177,31 +129,46 @@ impl NotificationDetailModal {
                     .color(palette.text_muted)
                     .hover_bg(palette.surface_hover)
                     .tooltip(cx.lang().get("common.close"))
-                    .on_click(|_, window, cx| NotificationDetailModalState::close(window, cx)),
+                    .on_click(move |_, _, cx| morph.close(cx)),
             )
     }
-}
 
-impl Default for NotificationDetailModal {
-    fn default() -> Self {
-        Self::new()
+    fn delete_button(
+        id: &'static str,
+        notif_id: Uuid,
+        danger_fg: Hsla,
+        morph: MorphHandle,
+        cx: &App,
+    ) -> Button {
+        Self::icon_action(
+            id,
+            "icons/trash.svg",
+            cx.lang().get("common.delete"),
+            danger_fg,
+        )
+        .danger()
+        .on_click(move |_, _, cx| {
+            morph.close_fade_with(
+                move |_, cx| {
+                    let notifications = cx.notifications().clone();
+                    notifications.update(cx, |m, cx| m.remove(notif_id, cx));
+                },
+                cx,
+            );
+        })
     }
 }
 
-impl RenderOnce for NotificationDetailModal {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let modal_state = cx
-            .try_global::<NotificationDetailModalState>()
-            .cloned()
-            .unwrap_or_default();
-
-        let notification = modal_state
-            .notification_id
-            .and_then(|id| cx.notifications().read(cx).get(id).cloned());
-        let is_open = modal_state.open && notification.is_some();
+impl Render for NotificationDetailView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let notification = cx
+            .notifications()
+            .read(cx)
+            .get(self.notification_id)
+            .cloned();
 
         let theme = cx.theme();
-        let component_theme = gpui_kit::component::ActiveTheme::theme(cx);
+        let component_theme = gpui_kit::component::ActiveTheme::theme(&**cx);
         let primary_fg = component_theme.button_primary_foreground;
         let danger_fg = component_theme.button_danger_foreground;
         let palette = DetailPalette {
@@ -217,12 +184,7 @@ impl RenderOnce for NotificationDetailModal {
             error: theme.error(),
         };
         let viewport = window.viewport_size();
-        let scroll_handle = window
-            .use_keyed_state("notification-detail-scroll-handle", cx, |_, _| {
-                ScrollHandle::new()
-            })
-            .read(cx)
-            .clone();
+        let scroll_handle = self.scroll_handle.clone();
 
         let (modal_w, modal_h, fit_content) = match notification.as_ref().map(|item| &item.kind) {
             Some(NotificationKind::DownloadStarted { .. }) => (px(480.0), px(164.0), true),
@@ -230,6 +192,8 @@ impl RenderOnce for NotificationDetailModal {
             Some(NotificationKind::DownloadFailed { .. }) => (px(560.0), px(360.0), false),
             Some(NotificationKind::UpdateAvailable { .. }) | None => (px(580.0), px(460.0), false),
         };
+        let width = (viewport.width - px(48.0)).clamp(px(300.0), modal_w);
+        let max_height = (viewport.height - px(48.0)).clamp(px(140.0), modal_h);
 
         let (title, status_color, body, footer) = if let Some(item) = notification {
             let notif_id = item.id;
@@ -338,6 +302,7 @@ impl RenderOnce for NotificationDetailModal {
                         .into_any_element();
 
                     let install_model = tasks_model.clone();
+                    let install_morph = self.morph.clone();
                     let footer_el = div()
                         .flex()
                         .flex_none()
@@ -364,9 +329,9 @@ impl RenderOnce for NotificationDetailModal {
                                 primary_fg,
                             )
                             .primary()
-                            .on_click(move |_, window, cx| {
+                            .on_click(move |_, _, cx| {
                                 install_model.update(cx, |m, cx| m.install_update(cx));
-                                NotificationDetailModalState::close(window, cx);
+                                install_morph.close(cx);
                             }),
                         )
                         .into_any_element();
@@ -522,6 +487,7 @@ impl RenderOnce for NotificationDetailModal {
                         .into_any_element();
 
                     let retry_model = tasks_model.clone();
+                    let retry_morph = self.morph.clone();
                     let footer_el = div()
                         .flex()
                         .flex_none()
@@ -544,30 +510,23 @@ impl RenderOnce for NotificationDetailModal {
                                         )
                                         .primary()
                                         .on_click(
-                                            move |_, window, cx| {
+                                            move |_, _, cx| {
                                                 retry_model.update(cx, |m, cx| {
                                                     m.resume_task(task_id, cx);
                                                 });
-                                                NotificationDetailModalState::close(window, cx);
+                                                retry_morph.close(cx);
                                             },
                                         ),
                                     )
                                 }),
                         )
-                        .child(
-                            Self::icon_action(
-                                "notif-delete-item",
-                                "icons/trash.svg",
-                                cx.lang().get("common.delete"),
-                                danger_fg,
-                            )
-                            .danger()
-                            .on_click(move |_, window, cx| {
-                                let notifications = cx.notifications().clone();
-                                notifications.update(cx, |m, cx| m.remove(notif_id, cx));
-                                NotificationDetailModalState::close(window, cx);
-                            }),
-                        )
+                        .child(Self::delete_button(
+                            "notif-delete-item",
+                            notif_id,
+                            danger_fg,
+                            self.morph.clone(),
+                            cx,
+                        ))
                         .into_any_element();
 
                     (title, Some(palette.error), Some(body_el), Some(footer_el))
@@ -654,20 +613,13 @@ impl RenderOnce for NotificationDetailModal {
                                     ),
                                 ),
                         )
-                        .child(
-                            Self::icon_action(
-                                "notif-delete-completed",
-                                "icons/trash.svg",
-                                cx.lang().get("common.delete"),
-                                danger_fg,
-                            )
-                            .danger()
-                            .on_click(move |_, window, cx| {
-                                let notifications = cx.notifications().clone();
-                                notifications.update(cx, |m, cx| m.remove(notif_id, cx));
-                                NotificationDetailModalState::close(window, cx);
-                            }),
-                        )
+                        .child(Self::delete_button(
+                            "notif-delete-completed",
+                            notif_id,
+                            danger_fg,
+                            self.morph.clone(),
+                            cx,
+                        ))
                         .into_any_element();
 
                     (
@@ -712,20 +664,13 @@ impl RenderOnce for NotificationDetailModal {
                         .justify_end()
                         .gap_2()
                         .pt_1()
-                        .child(
-                            Self::icon_action(
-                                "notif-delete-started",
-                                "icons/trash.svg",
-                                cx.lang().get("common.delete"),
-                                danger_fg,
-                            )
-                            .danger()
-                            .on_click(move |_, window, cx| {
-                                let notifications = cx.notifications().clone();
-                                notifications.update(cx, |m, cx| m.remove(notif_id, cx));
-                                NotificationDetailModalState::close(window, cx);
-                            }),
-                        )
+                        .child(Self::delete_button(
+                            "notif-delete-started",
+                            notif_id,
+                            danger_fg,
+                            self.morph.clone(),
+                            cx,
+                        ))
                         .into_any_element();
 
                     (title, Some(palette.accent), Some(body_el), Some(footer_el))
@@ -735,31 +680,34 @@ impl RenderOnce for NotificationDetailModal {
             (cx.lang().get("notifications.title"), None, None, None)
         };
 
-        let modal = Modal::new("notification-detail-modal")
-            .open(is_open)
-            .compact()
-            .when(fit_content, |modal| modal.fit_content())
-            .from_bounds(modal_state.origin)
-            .width((viewport.width - px(32.0)).clamp(px(0.0), modal_w))
-            .max_height((viewport.height - px(32.0)).clamp(px(0.0), modal_h))
-            .header(Self::render_header(title, status_color, palette, cx))
-            .on_close(|window, cx| {
-                NotificationDetailModalState::close(window, cx);
-            })
-            .when_some(footer, |modal, footer| modal.footer(footer))
-            .children(body);
+        let mut container = div()
+            .id(SharedString::from(format!(
+                "notification-detail-view-{}",
+                self.notification_id
+            )))
+            .w(width)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation());
 
-        div()
-            .id("notification-detail-modal-root")
-            .absolute()
-            .inset_0()
-            .size_full()
-            .capture_key_down(move |event: &KeyDownEvent, window, cx| {
-                if is_open && event.keystroke.key == "escape" {
-                    NotificationDetailModalState::close(window, cx);
-                    cx.stop_propagation();
-                }
-            })
-            .child(modal)
+        if fit_content {
+            container = container.max_h(max_height);
+        } else {
+            container = container.h(max_height);
+        }
+
+        container
+            .child(Self::render_header(
+                title,
+                status_color,
+                palette,
+                self.morph.clone(),
+                cx,
+            ))
+            .children(body)
+            .children(footer)
     }
 }

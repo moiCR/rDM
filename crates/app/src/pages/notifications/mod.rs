@@ -1,24 +1,93 @@
-use std::{cell::Cell, rc::Rc};
+use std::collections::HashMap;
 
 use chrono::{DateTime, Local};
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_kit::component::button::ButtonRounded;
 use gpui_pages::{Page, PageAnimation, PageOptions};
+use uuid::Uuid;
 
 use crate::{
-    components::{IconButton, download_card::download_card_surface, track_card_bounds},
+    components::{
+        IconButton,
+        download_card::download_card_surface,
+        morph_component::{Morph, MorphHandle, MorphPlacement, MorphSurface},
+    },
     lang::ActiveLang,
-    modals::NotificationDetailModalState,
-    notifications::{AppNotification, NotificationKind},
+    modals::notification_detail::NotificationDetailView,
+    notifications::{AppNotification, NotificationKind, NotificationsModel},
     state::CoreContext,
     theme::ActiveTheme,
 };
 
-pub struct NotificationsPage;
+pub struct NotificationsPage {
+    card_morphs: HashMap<Uuid, Entity<Morph>>,
+    _notif_sub: Subscription,
+}
+
+impl NotificationsPage {
+    fn sync_card_morphs(&mut self, model: &Entity<NotificationsModel>, cx: &mut Context<Self>) {
+        let ids: Vec<Uuid> = model.read(cx).items().iter().map(|item| item.id).collect();
+        let active: std::collections::HashSet<Uuid> = ids.iter().copied().collect();
+        self.card_morphs
+            .retain(|id, morph| active.contains(id) || morph.read(cx).is_open());
+
+        for notif_id in ids {
+            if self.card_morphs.contains_key(&notif_id) {
+                continue;
+            }
+            let notif_key = notif_id.as_u64_pair().0;
+            let model_for_card = model.clone();
+            let morph = cx.new(|_| {
+                Morph::new(format!("notification-card-morph-{notif_key}"))
+                    .full_width(true)
+                    .from(move |handle, _window, cx| {
+                        let theme = cx.theme();
+                        let item = model_for_card.read(cx).get(notif_id).cloned();
+                        match item {
+                            Some(item) => Self::render_card(
+                                &item,
+                                handle,
+                                theme.surface(),
+                                theme.surface_hover(),
+                                theme.border(),
+                                theme.text_color(),
+                                theme.text_muted(),
+                                theme.accent(),
+                                theme.completed(),
+                                theme.downloading(),
+                                theme.error(),
+                                cx,
+                            )
+                            .into_any_element(),
+                            None => gpui::Empty.into_any_element(),
+                        }
+                    })
+                    .from_surface(MorphSurface::rdm_modal)
+                    .to(move |handle, _, cx| {
+                        cx.new(|cx| NotificationDetailView::new(notif_id, handle, cx))
+                            .into()
+                    })
+                    .to_surface(MorphSurface::rdm_modal)
+                    .placement(MorphPlacement::Center)
+            });
+            self.card_morphs.insert(notif_id, morph);
+        }
+    }
+}
 
 impl Page for NotificationsPage {
-    fn new(_: &mut Context<Self>) -> Self {
-        Self
+    fn new(cx: &mut Context<Self>) -> Self {
+        let notifications = cx.notifications().clone();
+        let _notif_sub = cx.observe(&notifications, |this, model, cx| {
+            this.sync_card_morphs(&model, cx);
+            cx.notify();
+        });
+        let mut page = Self {
+            card_morphs: HashMap::new(),
+            _notif_sub,
+        };
+        page.sync_card_morphs(&notifications, cx);
+        page
     }
 
     fn options() -> PageOptions {
@@ -32,15 +101,16 @@ impl Page for NotificationsPage {
         let border = theme.border();
         let text_color = theme.text_color();
         let text_muted = theme.text_muted();
-        let accent = theme.accent();
-        let completed = theme.completed();
-        let error_color = theme.error();
-        let downloading = theme.downloading();
 
         let notifications_model = cx.notifications().clone();
-        let items = notifications_model.read(cx).items().to_vec();
+        let cards: Vec<Entity<Morph>> = notifications_model
+            .read(cx)
+            .items()
+            .iter()
+            .filter_map(|item| self.card_morphs.get(&item.id).cloned())
+            .collect();
         let unread = notifications_model.read(cx).unread_count();
-        let is_empty = items.is_empty();
+        let is_empty = cards.is_empty();
 
         let mark_all_model = notifications_model.clone();
         let clear_model = notifications_model.clone();
@@ -105,28 +175,7 @@ impl Page for NotificationsPage {
                                     .px_5()
                                     .pt_5()
                                     .pb_16()
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_3()
-                                            .children(items.iter().map(|item| {
-                                                Self::render_card(
-                                                    item,
-                                                    surface,
-                                                    surface_hover,
-                                                    border,
-                                                    text_color,
-                                                    text_muted,
-                                                    accent,
-                                                    completed,
-                                                    downloading,
-                                                    error_color,
-                                                    cx,
-                                                )
-                                            })),
-                                    ),
+                                    .child(div().w_full().flex().flex_col().gap_3().children(cards)),
                             )
                             .child(
                                 div()
@@ -215,6 +264,7 @@ impl NotificationsPage {
     #[allow(clippy::too_many_arguments)]
     fn render_card(
         item: &AppNotification,
+        morph_handle: MorphHandle,
         surface: Rgba,
         surface_hover: Rgba,
         border: Rgba,
@@ -228,8 +278,6 @@ impl NotificationsPage {
     ) -> impl IntoElement {
         let notif_id = item.id;
         let notif_key = notif_id.as_u64_pair().0;
-        let card_bounds = Rc::new(Cell::new(None));
-        let card_bounds_click = Rc::clone(&card_bounds);
 
         let (badge_color, title, subtitle) = match &item.kind {
             NotificationKind::DownloadStarted { file_name, .. } => (
@@ -261,10 +309,6 @@ impl NotificationsPage {
             .map(|dt| dt.with_timezone(&Local).format("%H:%M · %d/%m").to_string())
             .unwrap_or_default();
 
-        let is_morphed = NotificationDetailModalState::is_card_morphed(notif_id, cx);
-        let reveal_spring =
-            SpringAnimation::new(SpringConfig::new(360.0, 38.0, 1.0)).to(!is_morphed);
-
         download_card_surface(surface, surface_hover, border)
             .id(("notification-card", notif_key))
             .relative()
@@ -276,9 +320,12 @@ impl NotificationsPage {
             .flex_col()
             .gap_2p5()
             .on_click(move |_, window, cx| {
-                NotificationDetailModalState::open(notif_id, card_bounds_click.get(), window, cx);
+                let notifications = cx.notifications().clone();
+                notifications.update(cx, |model, cx| {
+                    model.mark_read(notif_id, cx);
+                });
+                morph_handle.open(window, cx);
             })
-            .child(track_card_bounds(card_bounds))
             .child(
                 div()
                     .flex()
@@ -322,11 +369,6 @@ impl NotificationsPage {
                     .text_color(text_muted)
                     .child(timestamp)
                     .child(cx.lang().get("notifications.open_detail")),
-            )
-            .with_spring(
-                ("notification-card-reveal", notif_key),
-                reveal_spring,
-                |card, phase| card.opacity(phase.interpolate_clamped(0.0, 1.0)),
             )
     }
 }

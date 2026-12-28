@@ -190,9 +190,7 @@ pub(crate) fn open_window_with(
     }
     cx.set_global(crate::modals::NewDownloadModalState::default());
     cx.set_global(crate::modals::SettingsModalState::default());
-    cx.set_global(crate::modals::DeleteDownloadModalState::default());
     cx.set_global(crate::modals::DownloadInspectorModalState::default());
-    cx.set_global(crate::modals::NotificationDetailModalState::default());
     cx.set_global(crate::modals::CommandPaletteState::default());
     let manager = match gpui_pages::PageManager::new(crate::PAGE_ROUTES, "/", cx) {
         Ok(manager) => cx.new(|_| manager),

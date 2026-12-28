@@ -1,80 +1,81 @@
+use std::rc::Rc;
+
 use gpui::*;
-use gpui_kit::component::{button::ButtonVariants, switch::Switch};
+use gpui_kit::component::switch::Switch;
 use uuid::Uuid;
 
 use crate::{
-    components::{Button, Modal},
+    components::{
+        PrimaryButton, TextButton,
+        button::ActionHandler,
+        morph_component::{LAYER_CONFIRM, Morph, MorphHandle, MorphPlacement, MorphSurface},
+    },
     lang::ActiveLang,
     state::CoreContext,
     theme::ActiveTheme,
 };
 
-#[derive(Default, Clone)]
-pub struct DeleteDownloadModalState {
-    pub open: bool,
-    pub task_id: Option<Uuid>,
-    pub file_name: String,
-    pub delete_file: bool,
+pub struct DeleteDownloadView {
+    task_id: Uuid,
+    file_name: String,
+    delete_file: bool,
+    cancel_btn: Entity<TextButton>,
+    confirm_btn: Entity<PrimaryButton>,
 }
 
-impl Global for DeleteDownloadModalState {}
-
-#[derive(IntoElement)]
-pub struct DeleteDownloadModal;
-
-impl DeleteDownloadModal {
-    pub fn new() -> Self {
-        Self
-    }
-
-    fn close(window: &mut Window, cx: &mut App) {
-        cx.set_global(DeleteDownloadModalState {
-            open: false,
-            task_id: None,
-            file_name: String::new(),
-            delete_file: false,
-        });
-        window.blur(cx);
-        window.refresh();
-    }
-
-    fn set_delete_file(
-        task_id: Option<Uuid>,
+impl DeleteDownloadView {
+    pub fn new(
+        task_id: Uuid,
         file_name: String,
-        delete_file: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        cx.set_global(DeleteDownloadModalState {
-            open: true,
+        morph: MorphHandle,
+        on_deleted: Option<ActionHandler>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let cancel_label = cx.lang().get("common.cancel");
+        let delete_label = cx.lang().get("common.delete");
+
+        let cancel_morph = morph.clone();
+        let cancel_btn = cx.new(|_| {
+            TextButton::new(format!("btn-cancel-delete-{task_id}"), cancel_label).on_click(
+                move |_, cx| {
+                    cancel_morph.close(cx);
+                },
+            )
+        });
+
+        let weak_self = cx.weak_entity();
+        let confirm_morph = morph;
+        let confirm_btn = cx.new(|_| {
+            PrimaryButton::new(format!("btn-confirm-delete-{task_id}"), delete_label)
+                .danger()
+                .height(34.0)
+                .on_click(move |window, cx| {
+                    let delete_file = weak_self
+                        .read_with(cx, |this, _| this.delete_file)
+                        .unwrap_or(false);
+                    let model = cx.tasks_model().clone();
+                    model.update(cx, |m, cx| {
+                        m.delete_task(task_id, delete_file, cx);
+                    });
+                    if let Some(handler) = &on_deleted {
+                        handler(window, cx);
+                    }
+                    confirm_morph.close_fade(cx);
+                })
+        });
+
+        Self {
             task_id,
             file_name,
-            delete_file,
-        });
-        window.refresh();
+            delete_file: false,
+            cancel_btn,
+            confirm_btn,
+        }
     }
 }
 
-impl Default for DeleteDownloadModal {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl RenderOnce for DeleteDownloadModal {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let modal_state = cx
-            .try_global::<DeleteDownloadModalState>()
-            .cloned()
-            .unwrap_or_default();
-
-        let is_open = modal_state.open && modal_state.task_id.is_some();
-        let task_id = modal_state.task_id;
-        let file_name = modal_state.file_name.clone();
-        let delete_file = modal_state.delete_file;
-        let row_file_name = modal_state.file_name.clone();
-        let switch_file_name = modal_state.file_name;
-
+impl Render for DeleteDownloadView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let field_background = theme
             .input_background()
@@ -83,126 +84,116 @@ impl RenderOnce for DeleteDownloadModal {
         let text_color = theme.text_color();
         let text_muted = theme.text_muted();
         let viewport = window.viewport_size();
+        let width = (viewport.width - px(48.0)).clamp(px(280.0), px(460.0));
+        let delete_file = self.delete_file;
+        let task_id = self.task_id;
 
         div()
-            .id("delete-download-modal-root")
-            .absolute()
-            .inset_0()
-            .size_full()
-            .capture_key_down(move |event: &KeyDownEvent, window, cx| {
-                if is_open && event.keystroke.key == "escape" {
-                    Self::close(window, cx);
-                    cx.stop_propagation();
-                }
-            })
+            .id(SharedString::from(format!(
+                "delete-download-view-{task_id}"
+            )))
+            .w(width)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
             .child(
-                Modal::new("delete-download-modal")
-                    .open(is_open)
-                    .compact()
-                    .fit_content()
-                    .width((viewport.width - px(32.0)).clamp(px(0.0), px(480.0)))
-                    .max_height((viewport.height - px(32.0)).max(px(0.0)))
-                    .header(
-                        div().flex().flex_none().items_center().px_1().child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(text_color)
-                                .child(cx.lang().get("downloads.delete")),
-                        ),
-                    )
-                    .on_close(Self::close)
+                div().flex().flex_none().items_center().px_1().child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(text_color)
+                        .child(cx.lang().get("downloads.delete")),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .rounded(px(20.0))
+                    .bg(field_background)
+                    .border_1()
+                    .border_color(border)
+                    .px_4()
+                    .py_3()
                     .child(
                         div()
+                            .id(SharedString::from(format!("delete-file-label-{task_id}")))
+                            .flex_1()
+                            .min_w_0()
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_4()
-                            .rounded(px(24.0))
-                            .bg(field_background)
-                            .border_1()
-                            .border_color(border)
-                            .px_4()
-                            .py_3()
+                            .flex_col()
+                            .gap_1()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.delete_file = !this.delete_file;
+                                cx.notify();
+                            }))
                             .child(
                                 div()
-                                    .id("delete-download-file-label")
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .cursor_pointer()
-                                    .on_click(move |_event, window, cx| {
-                                        Self::set_delete_file(
-                                            task_id,
-                                            row_file_name.clone(),
-                                            !delete_file,
-                                            window,
-                                            cx,
-                                        );
-                                    })
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(text_color)
-                                            .truncate()
-                                            .child(file_name),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(text_muted)
-                                            .child(cx.lang().get("downloads.delete_file")),
-                                    ),
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(text_color)
+                                    .truncate()
+                                    .child(self.file_name.clone()),
                             )
                             .child(
-                                Switch::new("checkbox-delete-file-from-disk")
-                                    .checked(delete_file)
-                                    .accessibility_label(cx.lang().get("downloads.delete_file"))
-                                    .on_change(move |checked, window, cx| {
-                                        Self::set_delete_file(
-                                            task_id,
-                                            switch_file_name.clone(),
-                                            *checked,
-                                            window,
-                                            cx,
-                                        );
-                                    }),
+                                div()
+                                    .text_xs()
+                                    .text_color(text_muted)
+                                    .child(cx.lang().get("downloads.delete_file")),
                             ),
                     )
-                    .footer(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                Button::new("btn-cancel-delete-download")
-                                    .label(cx.lang().get("common.cancel"))
-                                    .rounded(px(24.0))
-                                    .on_click(move |_event, window, cx| {
-                                        Self::close(window, cx);
-                                    }),
-                            )
-                            .child(
-                                Button::new("btn-confirm-delete-download")
-                                    .label(cx.lang().get("common.delete"))
-                                    .danger()
-                                    .rounded(px(24.0))
-                                    .on_click(move |_event, window, cx| {
-                                        if let Some(id) = task_id {
-                                            let model = cx.tasks_model().clone();
-                                            model.update(cx, |m, cx| {
-                                                m.delete_task(id, delete_file, cx);
-                                            });
-                                        }
-                                        Self::close(window, cx);
-                                    }),
-                            ),
+                    .child(
+                        Switch::new(SharedString::from(format!("delete-file-switch-{task_id}")))
+                            .checked(delete_file)
+                            .accessibility_label(cx.lang().get("downloads.delete_file"))
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                this.delete_file = *checked;
+                                cx.notify();
+                            })),
                     ),
             )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_end()
+                    .gap_3()
+                    .child(self.cancel_btn.clone())
+                    .child(div().min_w(px(104.0)).child(self.confirm_btn.clone())),
+            )
     }
+}
+
+pub fn delete_download_morph(
+    id: impl Into<SharedString>,
+    task_id: Uuid,
+    file_name: String,
+    from_surface: impl Fn(&App) -> MorphSurface + 'static,
+    trigger: impl Fn(MorphHandle, &mut Window, &mut App) -> AnyElement + 'static,
+    on_deleted: Option<ActionHandler>,
+    cx: &mut App,
+) -> Entity<Morph> {
+    let id = id.into();
+    let file_name = Rc::new(file_name);
+    cx.new(|_| {
+        Morph::new(id)
+            .from(trigger)
+            .from_surface(from_surface)
+            .to(move |handle, _, cx| {
+                let name = (*file_name).clone();
+                let deleted = on_deleted.clone();
+                cx.new(|cx| DeleteDownloadView::new(task_id, name, handle, deleted, cx))
+                    .into()
+            })
+            .to_surface(MorphSurface::rdm_modal)
+            .placement(MorphPlacement::Center)
+            .priority(LAYER_CONFIRM)
+    })
 }

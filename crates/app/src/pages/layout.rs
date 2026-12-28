@@ -2,7 +2,7 @@ use gpui::*;
 use gpui_pages::{PageLayout, router};
 
 use crate::{
-    components::toaster::Toaster,
+    components::{morph_component::Morph, toaster::Toaster},
     layout::{
         NavigationStyle, SidebarState,
         sidebar::{Dock, Sidebar},
@@ -10,8 +10,7 @@ use crate::{
         toggle_sidebar,
     },
     modals::{
-        CommandPaletteModal, DeleteDownloadModal, DownloadInspectorModal, NewDownloadModal,
-        NotificationDetailModal, SettingsModal,
+        CommandPaletteModal, DownloadInspectorModal, NewDownloadModal, SettingsModal,
     },
     state::CoreContext,
     theme::ActiveTheme,
@@ -20,6 +19,7 @@ use crate::{
 pub(crate) struct RootLayout {
     titlebar: Entity<TitleBar>,
     sidebar: Entity<Sidebar>,
+    inspector_morph: Entity<Morph>,
 }
 
 impl PageLayout for RootLayout {
@@ -27,7 +27,12 @@ impl PageLayout for RootLayout {
         Toaster::init(cx);
         let titlebar = cx.new(TitleBar::new);
         let sidebar = cx.new(Sidebar::new);
-        Self { titlebar, sidebar }
+        let inspector_morph = DownloadInspectorModal::create_morph(cx);
+        Self {
+            titlebar,
+            sidebar,
+            inspector_morph,
+        }
     }
 
     fn on_mount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -139,9 +144,7 @@ impl PageLayout for RootLayout {
             .children(dock.then_some(Dock))
             .child(SettingsModal::new())
             .child(NewDownloadModal::new())
-            .child(DeleteDownloadModal::new())
-            .child(DownloadInspectorModal::new())
-            .child(NotificationDetailModal::new())
+            .child(self.inspector_morph.clone())
             .child(CommandPaletteModal::new())
             .child(Toaster::new())
     }

@@ -1,19 +1,23 @@
-use std::{cell::Cell, f32::consts::TAU, rc::Rc, time::Duration};
+use std::{collections::HashMap, f32::consts::TAU, time::Duration};
 
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_kit::component::button::ButtonRounded;
 use gpui_pages::{Page, PageAnimation, PageOptions};
 use rdm_core::task::TaskStatus;
+use uuid::Uuid;
 
 use crate::{
     components::{
         ActionTooltip, Button, IconButton, ProgressBar,
         download_card::{download_card_surface, format_bytes, task_progress_percent},
+        morph_component::{Morph, MorphHandle, MorphPlacement, MorphSurface},
         toaster::{NotifyType, ToasterExt},
-        track_card_bounds,
     },
     lang::ActiveLang,
-    modals::{DeleteDownloadModalState, DownloadInspectorModalState, NewDownloadModal},
+    modals::{
+        NewDownloadModal, delete_download::delete_download_morph,
+        download_inspector::DownloadInspectorView,
+    },
     state::{CoreContext, TaskSnapshot, TasksModel},
     theme::ActiveTheme,
 };
@@ -98,11 +102,104 @@ fn format_remaining(task: &TaskSnapshot, cx: &App) -> SharedString {
     .into()
 }
 
-pub struct DownloadsPage;
+pub struct DownloadsPage {
+    card_morphs: HashMap<Uuid, (Entity<Morph>, Entity<Morph>)>,
+    _tasks_sub: Subscription,
+}
+
+impl DownloadsPage {
+    fn sync_card_morphs(&mut self, tasks_model: &Entity<TasksModel>, cx: &mut Context<Self>) {
+        let tasks: Vec<(Uuid, String)> = tasks_model
+            .read(cx)
+            .tasks()
+            .iter()
+            .map(|task| (task.id, task.file_name.clone()))
+            .collect();
+
+        let active_ids: std::collections::HashSet<Uuid> =
+            tasks.iter().map(|(id, _)| *id).collect();
+        self.card_morphs.retain(|id, (inspector, delete)| {
+            active_ids.contains(id) || inspector.read(cx).is_open() || delete.read(cx).is_open()
+        });
+
+        for (task_id, file_name) in tasks {
+            if self.card_morphs.contains_key(&task_id) {
+                continue;
+            }
+            let task_key = task_id.as_u64_pair().0;
+            let delete_morph = delete_download_morph(
+                format!("download-card-delete-morph-{task_key}"),
+                task_id,
+                file_name,
+                |cx| MorphSurface::circle(cx.theme().error().opacity(0.14), 30.0),
+                move |handle, _window, cx| {
+                    let error = cx.theme().error();
+                    IconButton::new(("download-card-delete", task_key), "icons/trash.svg")
+                        .size(px(30.0))
+                        .icon_size(px(14.0))
+                        .rounded(ButtonRounded::Size(px(99.0)))
+                        .color(error)
+                        .hover_bg(error.opacity(0.14))
+                        .tooltip(cx.lang().get("downloads.delete"))
+                        .on_click(move |_event, window, cx| {
+                            handle.open(window, cx);
+                            cx.stop_propagation();
+                        })
+                        .into_any_element()
+                },
+                None,
+                cx,
+            );
+
+            let delete_for_card = delete_morph.clone();
+            let model_for_card = tasks_model.clone();
+            let inspector_morph = cx.new(|_| {
+                Morph::new(format!("download-card-morph-{task_key}"))
+                    .full_width(true)
+                    .from(move |handle, _window, cx| {
+                        let palette = ViewPalette::from_theme(cx);
+                        let task = model_for_card.read(cx).task(task_id).cloned();
+                        match task {
+                            Some(task) => Self::render_card(
+                                &task,
+                                &model_for_card,
+                                delete_for_card.clone(),
+                                handle,
+                                palette,
+                                cx,
+                            )
+                            .into_any_element(),
+                            None => gpui::Empty.into_any_element(),
+                        }
+                    })
+                    .from_surface(MorphSurface::rdm_modal)
+                    .to(move |handle, _, cx| {
+                        cx.new(|cx| DownloadInspectorView::new(task_id, handle, cx))
+                            .into()
+                    })
+                    .to_surface(MorphSurface::rdm_modal)
+                    .placement(MorphPlacement::Center)
+            });
+
+            self.card_morphs
+                .insert(task_id, (inspector_morph, delete_morph));
+        }
+    }
+}
 
 impl Page for DownloadsPage {
-    fn new(_: &mut Context<Self>) -> Self {
-        Self
+    fn new(cx: &mut Context<Self>) -> Self {
+        let tasks_model = cx.tasks_model().clone();
+        let _tasks_sub = cx.observe(&tasks_model, |this, model, cx| {
+            this.sync_card_morphs(&model, cx);
+            cx.notify();
+        });
+        let mut page = Self {
+            card_morphs: HashMap::new(),
+            _tasks_sub,
+        };
+        page.sync_card_morphs(&tasks_model, cx);
+        page
     }
 
     fn options() -> PageOptions {
@@ -112,36 +209,38 @@ impl Page for DownloadsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = ViewPalette::from_theme(cx);
         let tasks_model = cx.tasks_model().clone();
-        let tasks = tasks_model.read(cx).tasks().to_vec();
-        let is_empty = tasks.is_empty();
+        let card_entries: Vec<Entity<Morph>> = tasks_model
+            .read(cx)
+            .tasks()
+            .iter()
+            .filter_map(|task| self.card_morphs.get(&task.id).map(|(m, _)| m.clone()))
+            .collect();
+        let is_empty = card_entries.is_empty();
         let transition = SpringAnimation::new(SpringConfig::new(300.0, 34.0, 1.0)).to(!is_empty);
 
-        let cards =
-            (!is_empty).then(|| {
-                container_query(move |size, _window, cx| {
-                    let columns =
-                        (((f32::from(size.width) - 42.0 + 16.0) / 312.0).floor() as u16).max(1);
-                    div()
-                        .id("downloads-cards-scroll")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .px_5()
-                        .pt_5()
-                        .pb_12()
-                        .child(
-                            div()
-                                .w_full()
-                                .grid()
-                                .grid_cols(columns)
-                                .content_start()
-                                .items_start()
-                                .gap_4()
-                                .children(tasks.iter().map(|task| {
-                                    Self::render_card(task, &tasks_model, palette, cx)
-                                })),
-                        )
-                })
-            });
+        let cards = (!is_empty).then(|| {
+            container_query(move |size, _window, _cx| {
+                let columns =
+                    (((f32::from(size.width) - 42.0 + 16.0) / 312.0).floor() as u16).max(1);
+                div()
+                    .id("downloads-cards-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .px_5()
+                    .pt_5()
+                    .pb_12()
+                    .child(
+                        div()
+                            .w_full()
+                            .grid()
+                            .grid_cols(columns)
+                            .content_start()
+                            .items_start()
+                            .gap_4()
+                            .children(card_entries.clone()),
+                    )
+            })
+        });
         let empty = Self::render_empty(palette, is_empty, cx);
 
         div()
@@ -218,6 +317,8 @@ impl DownloadsPage {
     fn render_card(
         task: &TaskSnapshot,
         tasks_model: &Entity<TasksModel>,
+        delete_morph: Entity<Morph>,
+        inspector_handle: MorphHandle,
         palette: ViewPalette,
         cx: &App,
     ) -> impl IntoElement {
@@ -249,7 +350,6 @@ impl DownloadsPage {
             };
         let url_str = task.url.clone();
         let url_for_copy = task.url.clone();
-        let file_name_for_modal = task.file_name.clone();
         let conversion_error = match &task.status {
             TaskStatus::ConversionFailed(reason) => Some(SharedString::from(reason.clone())),
             _ => None,
@@ -262,8 +362,8 @@ impl DownloadsPage {
                 .rounded(px(24.0))
                 .h(px(32.0))
                 .on_click(move |_event, _window, cx| {
-                model.update(cx, |m, cx| m.retry_conversion(task_id, cx));
-            })
+                    model.update(cx, |m, cx| m.retry_conversion(task_id, cx));
+                })
         });
 
         let toggle_action = match task.status {
@@ -275,12 +375,6 @@ impl DownloadsPage {
             }
             _ => None,
         };
-
-        let card_bounds = Rc::new(Cell::new(None));
-        let card_bounds_click = Rc::clone(&card_bounds);
-        let is_morphed = DownloadInspectorModalState::is_card_morphed(task_id, cx);
-        let reveal_spring =
-            SpringAnimation::new(SpringConfig::new(360.0, 38.0, 1.0)).to(!is_morphed);
 
         download_card_surface(palette.surface, palette.surface_hover, palette.border)
             .id(("download-card", task_key))
@@ -294,9 +388,8 @@ impl DownloadsPage {
             .justify_between()
             .gap_3p5()
             .on_click(move |_event, window, cx| {
-                DownloadInspectorModalState::open(task_id, card_bounds_click.get(), window, cx);
+                inspector_handle.open(window, cx);
             })
-            .child(track_card_bounds(card_bounds))
             .child(
                 div()
                     .w_full()
@@ -472,35 +565,8 @@ impl DownloadsPage {
                                         });
                                     })
                             }))
-                            .children(can_delete.then(|| {
-                                IconButton::new(
-                                    ("download-card-delete", task_key),
-                                    "icons/trash.svg",
-                                )
-                                .size(px(30.0))
-                                .icon_size(px(14.0))
-                                .rounded(ButtonRounded::Size(px(99.0)))
-                                .color(palette.error)
-                                .hover_bg(palette.error.opacity(0.14))
-                                .tooltip(cx.lang().get("downloads.delete"))
-                                .on_click(
-                                    move |_event, window, cx| {
-                                        cx.set_global(DeleteDownloadModalState {
-                                            open: true,
-                                            task_id: Some(task_id),
-                                            file_name: file_name_for_modal.clone(),
-                                            delete_file: false,
-                                        });
-                                        window.refresh();
-                                    },
-                                )
-                            })),
+                            .children(can_delete.then_some(delete_morph)),
                     ),
-            )
-            .with_spring(
-                ("download-card-reveal", task_key),
-                reveal_spring,
-                |card, phase| card.opacity(phase.interpolate_clamped(0.0, 1.0)),
             )
     }
 

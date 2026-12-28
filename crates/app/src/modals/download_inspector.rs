@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use rdm_core::task::{SegmentStatus, TaskStatus};
@@ -5,69 +7,24 @@ use uuid::Uuid;
 
 use crate::{
     components::{
-        Button, ButtonVariants, IconButton, Modal, ProgressBar,
+        Button, ButtonVariants, IconButton, ProgressBar,
         download_card::{format_bytes, task_progress_percent, truncate_file_name},
+        morph_component::{Morph, MorphHandle, MorphPlacement, MorphSurface},
         toaster::{NotifyType, ToasterExt},
     },
     lang::ActiveLang,
-    modals::DeleteDownloadModalState,
+    modals::delete_download::delete_download_morph,
     state::CoreContext,
     theme::ActiveTheme,
 };
 
-#[derive(Default, Clone)]
+#[derive(Default)]
 pub struct DownloadInspectorModalState {
-    pub open: bool,
     pub task_id: Option<Uuid>,
-    pub morphed_id: Option<Uuid>,
-    pub origin: Option<Bounds<Pixels>>,
+    pub morph: Option<WeakEntity<Morph>>,
 }
 
 impl Global for DownloadInspectorModalState {}
-
-impl DownloadInspectorModalState {
-    pub fn is_card_morphed(task_id: Uuid, cx: &App) -> bool {
-        cx.try_global::<Self>()
-            .is_some_and(|state| state.morphed_id == Some(task_id))
-    }
-
-    pub fn open(task_id: Uuid, origin: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut App) {
-        cx.set_global(Self {
-            open: true,
-            task_id: Some(task_id),
-            morphed_id: origin.map(|_| task_id),
-            origin,
-        });
-        window.refresh();
-    }
-
-    pub fn close(window: &mut Window, cx: &mut App) {
-        let prev = cx.try_global::<Self>().cloned().unwrap_or_default();
-        cx.set_global(Self {
-            open: false,
-            task_id: prev.task_id,
-            morphed_id: prev.morphed_id,
-            origin: prev.origin,
-        });
-        window.blur(cx);
-        window.refresh();
-        if prev.morphed_id.is_some() {
-            let handle = window.window_handle();
-            cx.spawn(async move |cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(180))
-                    .await;
-                cx.update(|cx| {
-                    if cx.try_global::<Self>().is_some_and(|s| !s.open) {
-                        cx.update_global::<Self, _>(|s, _| s.morphed_id = None);
-                        let _ = handle.update(cx, |_, window, _| window.refresh());
-                    }
-                });
-            })
-            .detach();
-        }
-    }
-}
 
 #[derive(Clone, Copy)]
 struct InspectorPalette {
@@ -84,12 +41,68 @@ struct InspectorPalette {
     error: Rgba,
 }
 
-#[derive(IntoElement)]
-pub struct DownloadInspectorModal;
+pub struct DownloadInspectorView {
+    task_id: Uuid,
+    morph: MorphHandle,
+    scroll_handle: ScrollHandle,
+    delete_morph: Option<Entity<Morph>>,
+    delete_task_file_name: String,
+    _tasks_sub: Subscription,
+}
 
-impl DownloadInspectorModal {
-    pub fn new() -> Self {
-        Self
+impl DownloadInspectorView {
+    pub fn new(task_id: Uuid, morph: MorphHandle, cx: &mut Context<Self>) -> Self {
+        let tasks_model = cx.tasks_model().clone();
+        let file_name = tasks_model
+            .read(cx)
+            .task(task_id)
+            .map(|t| t.file_name.clone())
+            .unwrap_or_default();
+
+        let parent_morph = morph.clone();
+        let delete_morph = if !file_name.is_empty() {
+            let task_key = task_id.as_u64_pair().0;
+            Some(delete_download_morph(
+                format!("inspector-delete-morph-{task_key}"),
+                task_id,
+                file_name.clone(),
+                |cx| MorphSurface::circle(cx.theme().danger(), 34.0),
+                move |handle, _window, cx| {
+                    let danger_fg =
+                        gpui_kit::component::ActiveTheme::theme(cx).button_danger_foreground;
+                    Self::icon_action(
+                        "inspector-delete-task",
+                        "icons/trash.svg",
+                        cx.lang().get("common.delete"),
+                        danger_fg,
+                    )
+                    .danger()
+                    .on_click(move |_, window, cx| {
+                        handle.open(window, cx);
+                    })
+                    .into_any_element()
+                },
+                Some(Rc::new(move |_, cx| {
+                    parent_morph.close_fade(cx);
+                })),
+                cx,
+            ))
+        } else {
+            None
+        };
+
+        let _tasks_sub = cx.observe(&tasks_model, |_, _, cx| {
+            cx.notify();
+        });
+
+        Self {
+            task_id,
+            morph,
+            scroll_handle: ScrollHandle::new(),
+            delete_morph,
+            delete_task_file_name: file_name,
+            _tasks_sub,
+        }
     }
 
     fn card(palette: InspectorPalette) -> Div {
@@ -152,6 +165,7 @@ impl DownloadInspectorModal {
         title: SharedString,
         status_color: Option<Rgba>,
         palette: InspectorPalette,
+        morph: MorphHandle,
         cx: &App,
     ) -> impl IntoElement {
         div()
@@ -187,34 +201,19 @@ impl DownloadInspectorModal {
                     .color(palette.text_muted)
                     .hover_bg(palette.surface_hover)
                     .tooltip(cx.lang().get("common.close"))
-                    .on_click(|_, window, cx| DownloadInspectorModalState::close(window, cx)),
+                    .on_click(move |_, _, cx| morph.close(cx)),
             )
     }
 }
 
-impl Default for DownloadInspectorModal {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl RenderOnce for DownloadInspectorModal {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let modal_state = cx
-            .try_global::<DownloadInspectorModalState>()
-            .cloned()
-            .unwrap_or_default();
-
+impl Render for DownloadInspectorView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tasks_model = cx.tasks_model().clone();
-        let task = modal_state
-            .task_id
-            .and_then(|id| tasks_model.read(cx).task(id).cloned());
-        let is_open = modal_state.open && task.is_some();
+        let task = tasks_model.read(cx).task(self.task_id).cloned();
 
         let theme = cx.theme();
-        let component_theme = gpui_kit::component::ActiveTheme::theme(cx);
+        let component_theme = gpui_kit::component::ActiveTheme::theme(&**cx);
         let primary_fg = component_theme.button_primary_foreground;
-        let danger_fg = component_theme.button_danger_foreground;
         let palette = InspectorPalette {
             surface: theme.surface(),
             card_surface: theme
@@ -231,13 +230,9 @@ impl RenderOnce for DownloadInspectorModal {
             error: theme.error(),
         };
         let viewport = window.viewport_size();
-        let scroll_handle = window
-            .use_keyed_state("download-inspector-scroll-handle", cx, |_, _| {
-                ScrollHandle::new()
-            })
-            .read(cx)
-            .clone();
+        let scroll_handle = self.scroll_handle.clone();
 
+        let modal_w = (viewport.width - px(48.0)).clamp(px(320.0), px(580.0));
         let modal_h = match task.as_ref() {
             Some(task) => {
                 let mut h = 408.0_f32;
@@ -258,8 +253,9 @@ impl RenderOnce for DownloadInspectorModal {
                 }
                 px(h.min(580.0))
             }
-            None => px(408.0),
-        };
+            None => px(240.0),
+        }
+        .min((viewport.height - px(48.0)).max(px(180.0)));
 
         let (title, status_color, body, footer) = if let Some(task) = task {
             let task_id = task.id;
@@ -588,7 +584,11 @@ impl RenderOnce for DownloadInspectorModal {
             let is_completed = task.status == TaskStatus::Completed;
             let can_delete = !matches!(task.status, TaskStatus::Processing { .. });
             let is_conversion_failed = matches!(task.status, TaskStatus::ConversionFailed(_));
-            let file_name_delete = file_name.clone();
+            let delete_slot = if can_delete {
+                self.delete_morph.clone()
+            } else {
+                None
+            };
 
             let footer_el = div()
                 .flex()
@@ -666,31 +666,17 @@ impl RenderOnce for DownloadInspectorModal {
                             )
                         }),
                 )
-                .when(can_delete, |row| {
-                    row.child(
-                        Self::icon_action(
-                            "inspector-delete-task",
-                            "icons/trash.svg",
-                            cx.lang().get("common.delete"),
-                            danger_fg,
-                        )
-                        .danger()
-                        .on_click(move |_, window, cx| {
-                            DownloadInspectorModalState::close(window, cx);
-                            cx.set_global(DeleteDownloadModalState {
-                                open: true,
-                                task_id: Some(task_id),
-                                file_name: file_name_delete.clone(),
-                                delete_file: false,
-                            });
-                            window.refresh();
-                        }),
-                    )
-                })
+                .children(delete_slot)
                 .into_any_element();
 
+            let display_name = if file_name.is_empty() {
+                self.delete_task_file_name.clone()
+            } else {
+                file_name
+            };
+
             (
-                SharedString::from(truncate_file_name(&file_name, 36)),
+                SharedString::from(truncate_file_name(&display_name, 36)),
                 Some(status_color),
                 Some(body_el),
                 Some(footer_el),
@@ -700,29 +686,71 @@ impl RenderOnce for DownloadInspectorModal {
         };
 
         div()
-            .id("download-inspector-modal-root")
-            .absolute()
-            .inset_0()
-            .size_full()
-            .capture_key_down(move |event: &KeyDownEvent, window, cx| {
-                if is_open && event.keystroke.key == "escape" {
-                    DownloadInspectorModalState::close(window, cx);
-                    cx.stop_propagation();
-                }
-            })
-            .child(
-                Modal::new("download-inspector-modal")
-                    .open(is_open)
-                    .compact()
-                    .from_bounds(modal_state.origin)
-                    .width((viewport.width - px(32.0)).clamp(px(0.0), px(580.0)))
-                    .max_height((viewport.height - px(32.0)).clamp(px(0.0), modal_h))
-                    .header(Self::render_header(title, status_color, palette, cx))
-                    .on_close(|window, cx| {
-                        DownloadInspectorModalState::close(window, cx);
-                    })
-                    .when_some(footer, |modal, footer| modal.footer(footer))
-                    .children(body),
-            )
+            .id(SharedString::from(format!(
+                "download-inspector-view-{}",
+                self.task_id
+            )))
+            .w(modal_w)
+            .h(modal_h)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(Self::render_header(
+                title,
+                status_color,
+                palette,
+                self.morph.clone(),
+                cx,
+            ))
+            .children(body)
+            .children(footer)
+    }
+}
+
+pub struct DownloadInspectorModal;
+
+impl DownloadInspectorModal {
+    pub fn create_morph(cx: &mut App) -> Entity<Morph> {
+        let morph = cx.new(|_| {
+            Morph::new("download-inspector-headless-morph")
+                .to(|handle, _, cx| {
+                    let task_id = cx
+                        .try_global::<DownloadInspectorModalState>()
+                        .and_then(|state| state.task_id)
+                        .unwrap_or_else(Uuid::nil);
+                    cx.new(|cx| DownloadInspectorView::new(task_id, handle, cx))
+                        .into()
+                })
+                .to_surface(MorphSurface::rdm_modal)
+                .placement(MorphPlacement::Center)
+                .on_close(|_, cx| {
+                    if cx.has_global::<DownloadInspectorModalState>() {
+                        cx.update_global::<DownloadInspectorModalState, _>(|state, _| {
+                            state.task_id = None;
+                        });
+                    }
+                })
+        });
+        cx.set_global(DownloadInspectorModalState {
+            task_id: None,
+            morph: Some(morph.downgrade()),
+        });
+        morph
+    }
+
+    pub fn open(task_id: Uuid, window: &mut Window, cx: &mut App) {
+        if !cx.has_global::<DownloadInspectorModalState>() {
+            return;
+        }
+        let weak_morph = cx.global::<DownloadInspectorModalState>().morph.clone();
+        cx.update_global::<DownloadInspectorModalState, _>(|state, _| {
+            state.task_id = Some(task_id);
+        });
+        if let Some(morph) = weak_morph.and_then(|w| w.upgrade()) {
+            morph.update(cx, |m, cx| m.open(window, cx));
+        }
     }
 }
