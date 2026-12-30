@@ -5,10 +5,14 @@ use std::{
 };
 use thiserror::Error;
 
+pub use crate::categories::{CategoriesConfig, DownloadCategory};
 pub use crate::engine::{EngineConfig, ProxyConfig, get_user_agent};
+pub use crate::scheduler::{QueueCompletionAction, SchedulerConfig};
 pub use crate::ui::UIConfig;
 
+pub mod categories;
 pub mod engine;
+pub mod scheduler;
 pub mod ui;
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

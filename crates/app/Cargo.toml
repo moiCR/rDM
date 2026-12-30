@@ -22,7 +22,7 @@ serde.workspace = true
 serde_json.workspace = true
 anyhow = { workspace = true }
 smallvec = "1.16.4"
-chrono = "0.4.45"
+chrono.workspace = true
 toml = "0.8"
 thiserror.workspace = true
 

@@ -325,6 +325,13 @@ impl DownloadModule {
             }
         })
         .await??;
+        let resolved_category = options.category_id.or_else(|| {
+            let name = destination_path.file_name()?.to_str()?;
+            current_cfg
+                .categories
+                .match_filename(name)
+                .map(|cat| cat.id.clone())
+        });
         let task = Arc::new(Task::new_configured(
             task_id,
             probe.url,
@@ -338,6 +345,7 @@ impl DownloadModule {
             options.cookies,
             options.max_speed_bytes_per_sec.unwrap_or(0),
         ));
+        task.set_category_id(resolved_category);
 
         {
             let mut tasks_guard = self.tasks.write().await;
@@ -805,6 +813,79 @@ impl DownloadModule {
         Ok(())
     }
 
+    pub(super) async fn set_task_category(
+        &self,
+        task_id: Uuid,
+        category_id: Option<String>,
+    ) -> Result<(), EngineError> {
+        let task = self.get_task(task_id).await?;
+        let cleaned = category_id
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty());
+        task.set_category_id(cleaned);
+        self.save_state().await?;
+        Ok(())
+    }
+
+    pub(super) async fn pause_all_tasks(self: &Arc<Self>) -> Result<usize, EngineError> {
+        let ids: Vec<Uuid> = self
+            .tasks
+            .read()
+            .await
+            .values()
+            .filter(|task| {
+                matches!(
+                    task.status(),
+                    TaskStatus::Downloading | TaskStatus::Connecting | TaskStatus::Pending
+                )
+            })
+            .map(|task| task.id)
+            .collect();
+        let mut paused = 0;
+        for id in ids {
+            if self.pause_task(id).await.is_ok() {
+                paused += 1;
+            }
+        }
+        Ok(paused)
+    }
+
+    pub(super) async fn resume_all_tasks(self: &Arc<Self>) -> Result<usize, EngineError> {
+        let ids: Vec<Uuid> = self
+            .tasks
+            .read()
+            .await
+            .values()
+            .filter(|task| task.status() == TaskStatus::Paused)
+            .map(|task| task.id)
+            .collect();
+        let mut resumed = 0;
+        for id in ids {
+            if self.start_task(id).await.is_ok() {
+                resumed += 1;
+            }
+        }
+        Ok(resumed)
+    }
+
+    pub(super) async fn clear_completed_tasks(self: &Arc<Self>) -> Result<usize, EngineError> {
+        let ids: Vec<Uuid> = self
+            .tasks
+            .read()
+            .await
+            .values()
+            .filter(|task| task.status() == TaskStatus::Completed)
+            .map(|task| task.id)
+            .collect();
+        let mut removed = 0;
+        for id in ids {
+            if self.delete_task(id, false).await.is_ok() {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
     pub(super) async fn get_task(&self, task_id: Uuid) -> Result<Arc<Task>, EngineError> {
         let tasks_guard = self.tasks.read().await;
         tasks_guard
@@ -815,7 +896,13 @@ impl DownloadModule {
 
     pub(super) async fn all_tasks(&self) -> Vec<Arc<Task>> {
         let tasks_guard = self.tasks.read().await;
-        tasks_guard.values().cloned().collect()
+        let mut tasks: Vec<Arc<Task>> = tasks_guard.values().cloned().collect();
+        tasks.sort_by(|a, b| {
+            b.sort_timestamp_ms()
+                .cmp(&a.sort_timestamp_ms())
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        tasks
     }
 
     pub(super) async fn refresh_task_url(
@@ -1459,6 +1546,94 @@ mod tests {
             .refresh_task_url(mismatch_task.id, &wrong_size_url, None)
             .await;
         assert!(matches!(err, Err(EngineError::UrlSizeMismatch { .. })));
+
+        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn all_tasks_sorts_newest_first_and_supports_batch_and_category_ops()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = std::env::temp_dir().join(format!("rdm_order_test_{}", Uuid::new_v4()));
+        let cfg = EngineConfig::new(
+            2,
+            temp_dir.join("dl"),
+            temp_dir.join("state"),
+            "rDM-test".to_string(),
+        );
+        let config_mgr = Arc::new(ConfigManager::from_config(cfg));
+        let disk_mgr = Arc::new(DiskManager::new());
+        let engine = Engine::new(config_mgr, disk_mgr)?;
+
+        let older_id = Uuid::new_v4();
+        let newer_id = Uuid::new_v4();
+        let done_id = Uuid::new_v4();
+
+        let mut older = Task::new(
+            older_id,
+            "https://example.com/old.bin".to_string(),
+            temp_dir.join("old.bin"),
+            10,
+            1,
+            None,
+        );
+        older.created_at = 1_000;
+        older.set_status(TaskStatus::Pending);
+
+        let mut newer = Task::new(
+            newer_id,
+            "https://example.com/new.mp4".to_string(),
+            temp_dir.join("new.mp4"),
+            10,
+            1,
+            None,
+        );
+        newer.created_at = 2_000;
+        newer.set_status(TaskStatus::Pending);
+
+        let mut done = Task::new(
+            done_id,
+            "https://example.com/done.zip".to_string(),
+            temp_dir.join("done.zip"),
+            10,
+            1,
+            None,
+        );
+        done.created_at = 1_500;
+        done.set_status(TaskStatus::Completed);
+
+        {
+            let mut guard = engine.download.tasks.write().await;
+            guard.insert(older_id, Arc::new(older));
+            guard.insert(newer_id, Arc::new(newer));
+            guard.insert(done_id, Arc::new(done));
+        }
+
+        let ordered: Vec<Uuid> = engine.all_tasks().await.iter().map(|t| t.id).collect();
+        assert_eq!(ordered, vec![newer_id, done_id, older_id]);
+
+        engine
+            .set_task_category(newer_id, Some("video".to_string()))
+            .await?;
+        assert_eq!(
+            engine.get_task(newer_id).await?.category_id().as_deref(),
+            Some("video")
+        );
+
+        let paused = engine.pause_all_tasks().await?;
+        assert_eq!(paused, 2);
+        assert_eq!(
+            engine.get_task(older_id).await?.status(),
+            TaskStatus::Paused
+        );
+        assert_eq!(
+            engine.get_task(newer_id).await?.status(),
+            TaskStatus::Paused
+        );
+
+        let cleared = engine.clear_completed_tasks().await?;
+        assert_eq!(cleared, 1);
+        assert_eq!(engine.all_tasks().await.len(), 2);
 
         let _ = tokio::fs::remove_dir_all(&temp_dir).await;
         Ok(())

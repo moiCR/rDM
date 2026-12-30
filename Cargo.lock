@@ -5816,6 +5816,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "cargo-packager-updater",
+ "chrono",
  "dirs 7.0.0",
  "futures-util",
  "hex",

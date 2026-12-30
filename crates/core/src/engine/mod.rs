@@ -1,5 +1,6 @@
 mod download;
 mod multimedia;
+pub mod scheduler;
 mod transfer;
 
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
@@ -43,6 +44,7 @@ pub struct TaskOptions {
     pub output_path: Option<PathBuf>,
     pub connections: Option<usize>,
     pub referer: Option<String>,
+    pub category_id: Option<String>,
     pub post_process: Option<PostProcessAction>,
     pub checksum: Option<ExpectedChecksum>,
     pub headers: Vec<(String, String)>,
@@ -333,6 +335,26 @@ impl Engine {
 
     pub async fn cancel_task(&self, task_id: Uuid) -> Result<(), EngineError> {
         self.download.cancel_task(task_id).await
+    }
+
+    pub async fn set_task_category(
+        &self,
+        task_id: Uuid,
+        category_id: Option<String>,
+    ) -> Result<(), EngineError> {
+        self.download.set_task_category(task_id, category_id).await
+    }
+
+    pub async fn pause_all_tasks(&self) -> Result<usize, EngineError> {
+        self.download.pause_all_tasks().await
+    }
+
+    pub async fn resume_all_tasks(&self) -> Result<usize, EngineError> {
+        self.download.resume_all_tasks().await
+    }
+
+    pub async fn clear_completed_tasks(&self) -> Result<usize, EngineError> {
+        self.download.clear_completed_tasks().await
     }
 
     pub async fn delete_task(&self, task_id: Uuid, delete_file: bool) -> Result<(), EngineError> {

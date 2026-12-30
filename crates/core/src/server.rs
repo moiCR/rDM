@@ -19,6 +19,7 @@ pub struct InterceptedDownload {
     pub cookies: Option<String>,
     pub connections: usize,
     pub download_dir: PathBuf,
+    pub category_id: Option<String>,
     pub post_process: Option<PostProcessAction>,
 }
 
@@ -254,6 +255,12 @@ async fn handle_connection(mut stream: TcpStream, core: Arc<Core>) -> Result<(),
                 1
             };
 
+            let matched_category = cfg.categories.match_filename(&file_name);
+            let download_dir = matched_category
+                .map(|cat| cat.directory.clone())
+                .unwrap_or_else(|| cfg.download_dir.clone());
+            let category_id = matched_category.map(|cat| cat.id.clone());
+
             let intercept_id = Uuid::new_v4();
             let intercepted = InterceptedDownload {
                 id: intercept_id,
@@ -265,7 +272,8 @@ async fn handle_connection(mut stream: TcpStream, core: Arc<Core>) -> Result<(),
                 referer: download_req.referer,
                 cookies: validated_cookies,
                 connections,
-                download_dir: cfg.download_dir,
+                download_dir,
+                category_id,
                 post_process: final_post_process,
             };
 

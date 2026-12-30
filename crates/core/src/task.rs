@@ -194,6 +194,14 @@ impl DownloadSegment {
     }
 }
 
+pub fn now_epoch_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+        .unwrap_or(0)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PersistedTask {
     pub id: Uuid,
@@ -204,8 +212,12 @@ pub struct PersistedTask {
     pub connections: usize,
     pub referer: Option<String>,
     pub status: TaskStatus,
+    #[serde(default)]
+    pub created_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_id: Option<String>,
     pub segments: Vec<PersistedSegment>,
     #[serde(default)]
     pub post_process: Option<PostProcessAction>,
@@ -222,12 +234,14 @@ pub struct PersistedTask {
 #[derive(Debug)]
 pub struct Task {
     pub id: Uuid,
+    pub created_at: u64,
     url: RwLock<String>,
     pub output_path: PathBuf,
     pub total_size: u64,
     pub downloaded_bytes: AtomicU64,
     pub connections: usize,
     referer: RwLock<Option<String>>,
+    category_id: RwLock<Option<String>>,
     pub post_process: Option<PostProcessAction>,
     pub checksum: Option<ExpectedChecksum>,
     pub headers: Vec<(String, String)>,
@@ -313,12 +327,14 @@ impl Task {
     ) -> Self {
         Self {
             id,
+            created_at: now_epoch_millis(),
             url: RwLock::new(url),
             output_path,
             total_size,
             downloaded_bytes: AtomicU64::new(0),
             connections,
             referer: RwLock::new(referer),
+            category_id: RwLock::new(None),
             post_process,
             checksum,
             headers,
@@ -327,6 +343,31 @@ impl Task {
             state: RwLock::new(TaskState::new(TaskStatus::Pending)),
             segments: RwLock::new(Vec::new()),
             cancellation_token: RwLock::new(CancellationToken::new()),
+        }
+    }
+
+    pub fn category_id(&self) -> Option<String> {
+        self.category_id
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub fn set_category_id(&self, category_id: Option<String>) {
+        let mut guard = self
+            .category_id
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = category_id;
+    }
+
+    pub fn sort_timestamp_ms(&self) -> u64 {
+        if self.created_at > 0 {
+            self.created_at
+        } else {
+            self.status_and_completion()
+                .1
+                .map_or(0, |secs| secs.saturating_mul(1000))
         }
     }
 
@@ -460,7 +501,9 @@ impl Task {
             connections: self.connections,
             referer: self.referer(),
             status,
+            created_at: self.created_at,
             completed_at,
+            category_id: self.category_id(),
             segments,
             post_process: self.post_process.clone(),
             checksum: self.checksum.clone(),
@@ -489,12 +532,14 @@ impl Task {
 
         Self {
             id: persisted.id,
+            created_at: persisted.created_at,
             url: RwLock::new(persisted.url),
             output_path: persisted.output_path,
             total_size: persisted.total_size,
             downloaded_bytes: AtomicU64::new(persisted.downloaded_bytes),
             connections: persisted.connections,
             referer: RwLock::new(persisted.referer),
+            category_id: RwLock::new(persisted.category_id),
             post_process: persisted.post_process,
             checksum: persisted.checksum,
             headers: persisted.headers,
@@ -645,10 +690,15 @@ mod tests {
             65_536,
         );
         task.set_url("https://example.com/b.bin".to_string());
+        task.set_category_id(Some("video".to_string()));
         task.set_max_speed_bytes_per_sec(131_072);
+        assert!(task.created_at > 0);
+        assert_eq!(task.sort_timestamp_ms(), task.created_at);
 
         let restored = Task::from_persisted(task.to_persisted());
         assert_eq!(restored.url(), "https://example.com/b.bin");
+        assert_eq!(restored.category_id().as_deref(), Some("video"));
+        assert_eq!(restored.created_at, task.created_at);
         assert_eq!(restored.checksum, Some(sha));
         assert_eq!(
             restored.headers,
@@ -656,6 +706,14 @@ mod tests {
         );
         assert_eq!(restored.cookies.as_deref(), Some("session=xyz"));
         assert_eq!(restored.max_speed_bytes_per_sec(), 131_072);
+
+        let mut legacy = task.to_persisted();
+        legacy.created_at = 0;
+        legacy.downloaded_bytes = legacy.total_size;
+        legacy.status = TaskStatus::Completed;
+        legacy.completed_at = Some(1_700_000_000);
+        let legacy_task = Task::from_persisted(legacy);
+        assert_eq!(legacy_task.sort_timestamp_ms(), 1_700_000_000_000);
         Ok(())
     }
 }

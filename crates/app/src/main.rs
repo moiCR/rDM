@@ -183,6 +183,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _guard = runtime.enter();
 
     let core = Arc::new(Core::new()?);
+    core.start_scheduler(runtime.handle());
     let ui_config = core.config().ui_config();
     let language = lang::Lang::new(&ui_config.language)?;
 

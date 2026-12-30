@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+use crate::{categories::CategoriesConfig, scheduler::SchedulerConfig};
+
 fn default_connections() -> usize {
     8
 }
@@ -69,14 +71,20 @@ pub struct EngineConfig {
     pub server_port: u16,
     #[serde(default)]
     pub proxy: ProxyConfig,
+    #[serde(default)]
+    pub categories: CategoriesConfig,
+    #[serde(default)]
+    pub scheduler: SchedulerConfig,
 }
 
 impl Default for EngineConfig {
     fn default() -> Self {
+        let download_dir = default_download_dir();
         Self {
             default_connections: default_connections(),
             max_concurrent_downloads: default_max_concurrent_downloads(),
-            download_dir: default_download_dir(),
+            categories: CategoriesConfig::default_for_download_dir(&download_dir),
+            download_dir,
             state_dir: default_state_dir(),
             user_agent: get_user_agent(),
             max_speed_bytes_per_sec: 0,
@@ -85,6 +93,7 @@ impl Default for EngineConfig {
             server_enabled: default_server_enabled(),
             server_port: default_server_port(),
             proxy: ProxyConfig::default(),
+            scheduler: SchedulerConfig::default(),
         }
     }
 }
@@ -99,6 +108,7 @@ impl EngineConfig {
         Self {
             default_connections: default_connections.clamp(1, 32),
             max_concurrent_downloads: default_max_concurrent_downloads(),
+            categories: CategoriesConfig::default_for_download_dir(&download_dir),
             download_dir,
             state_dir,
             user_agent,
@@ -108,6 +118,7 @@ impl EngineConfig {
             server_enabled: default_server_enabled(),
             server_port: default_server_port(),
             proxy: ProxyConfig::default(),
+            scheduler: SchedulerConfig::default(),
         }
     }
 
