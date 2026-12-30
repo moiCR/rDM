@@ -8,7 +8,7 @@ use crate::{
     components::{
         ActionTooltip,
         morph_component::{MorphSurface, morph_origin},
-        transition::{InteractionTransition, InteractiveState, lerp_f32, lerp_hsla},
+        transition::{InteractionTransition, InteractiveState, lerp_hsla},
     },
     lang::ActiveLang,
     modals::{SettingsModal, SettingsTab},
@@ -141,25 +141,6 @@ impl NavigationItem {
     }
 }
 
-#[derive(Clone, Copy)]
-struct SidebarVisual {
-    bg: Hsla,
-    text: Hsla,
-    indicator_bg: Hsla,
-    indicator_h: f32,
-}
-
-impl SidebarVisual {
-    fn lerp(from: Self, to: Self, t: f32) -> Self {
-        Self {
-            bg: lerp_hsla(from.bg, to.bg, t),
-            text: lerp_hsla(from.text, to.text, t),
-            indicator_bg: lerp_hsla(from.indicator_bg, to.indicator_bg, t),
-            indicator_h: lerp_f32(from.indicator_h, to.indicator_h, t),
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ItemStateKey {
     interaction: InteractiveState,
@@ -195,70 +176,36 @@ impl SidebarItem {
         self._router_sub = Some(cx.observe(manager, |_, _, cx| cx.notify()));
     }
 
-    fn visual_for(&self, key: ItemStateKey, cx: &App) -> SidebarVisual {
+    fn text_color_for(&self, key: ItemStateKey, cx: &App) -> Hsla {
         let theme = cx.theme();
-        let is_dark = cx.is_dark();
         let accent = Hsla::from(theme.accent());
 
         if key.active {
-            return SidebarVisual {
-                bg: accent.opacity(if is_dark { 0.14 } else { 0.12 }),
-                text: accent,
-                indicator_bg: accent,
-                indicator_h: 20.0,
-            };
+            return accent;
         }
 
         match key.interaction {
-            InteractiveState::Idle => SidebarVisual {
-                bg: transparent_black(),
-                text: Hsla::from(theme.color_muted()),
-                indicator_bg: accent.opacity(0.0),
-                indicator_h: 0.0,
-            },
-            InteractiveState::Hovered => SidebarVisual {
-                bg: Hsla::from(theme.bg_hover()).opacity(if is_dark { 0.55 } else { 0.75 }),
-                text: Hsla::from(theme.color()),
-                indicator_bg: accent.opacity(0.0),
-                indicator_h: 0.0,
-            },
-            InteractiveState::Pressed => SidebarVisual {
-                bg: accent.opacity(if is_dark { 0.10 } else { 0.08 }),
-                text: Hsla::from(theme.color()),
-                indicator_bg: accent.opacity(0.55),
-                indicator_h: 8.0,
-            },
+            InteractiveState::Idle => Hsla::from(theme.color_muted()),
+            InteractiveState::Hovered => Hsla::from(theme.color()),
+            InteractiveState::Pressed => accent.opacity(0.85),
         }
     }
 
     fn build_row(
-        visual: SidebarVisual,
+        text_color: Hsla,
         label: SharedString,
         is_active: bool,
         unread: usize,
         accent: Hsla,
     ) -> Div {
         div()
-            .relative()
             .w_full()
             .h(px(42.0))
             .px(px(14.0))
-            .rounded(px(12.0))
-            .bg(visual.bg)
             .flex()
             .flex_row()
             .items_center()
             .gap(px(8.0))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(0.0))
-                    .top(px((42.0 - visual.indicator_h) * 0.5))
-                    .w(px(3.0))
-                    .h(px(visual.indicator_h))
-                    .rounded_full()
-                    .bg(visual.indicator_bg),
-            )
             .child(
                 div()
                     .flex_1()
@@ -272,7 +219,7 @@ impl SidebarItem {
                     } else {
                         FontWeight::MEDIUM
                     })
-                    .text_color(visual.text)
+                    .text_color(text_color)
                     .child(label),
             )
             .when(unread > 0, |row| {
@@ -322,8 +269,8 @@ impl Render for SidebarItem {
             Some(_) => {}
         }
 
-        let from = self.visual_for(self.prev_key.unwrap_or(next_key), cx);
-        let to = self.visual_for(next_key, cx);
+        let from = self.text_color_for(self.prev_key.unwrap_or(next_key), cx);
+        let to = self.text_color_for(next_key, cx);
         let label = self.item.label(cx);
         let generation = self.anim_gen;
         let accent = Hsla::from(cx.theme().accent());
@@ -343,9 +290,9 @@ impl Render for SidebarItem {
                     Animation::new(Duration::from_millis(220))
                         .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
                     move |el, delta| {
-                        let visual = SidebarVisual::lerp(from, to, delta);
+                        let text_color = lerp_hsla(from, to, delta);
                         el.child(Self::build_row(
-                            visual,
+                            text_color,
                             label.clone(),
                             is_active,
                             unread,
