@@ -195,6 +195,7 @@ mod tests {
             include_str!("../components/input_select.rs"),
             include_str!("../components/input_select/popover.rs"),
             include_str!("../components/confirm_modal.rs"),
+            include_str!("../modals/open_file.rs"),
             include_str!("../components/update_banner.rs"),
             include_str!("../state.rs"),
         ];

@@ -10,6 +10,7 @@ use crate::{
         toaster::{NotifyType, ToasterExt},
     },
     lang::ActiveLang,
+    modals::OpenFileConfirmModal,
     notifications::NotificationKind,
     state::CoreContext,
     theme::ActiveTheme,
@@ -594,8 +595,12 @@ impl Render for NotificationDetailView {
                                     )
                                     .primary()
                                     .on_click(
-                                        move |_, _, cx| {
-                                            cx.open_with_system(&file_to_open);
+                                        move |_, window, cx| {
+                                            OpenFileConfirmModal::open_or_confirm(
+                                                &file_to_open,
+                                                window,
+                                                cx,
+                                            );
                                         },
                                     ),
                                 )

@@ -14,7 +14,10 @@ use crate::{
         titlebar::TitleBar,
         toggle_sidebar,
     },
-    modals::{CommandPaletteModal, DownloadInspectorModal, NewDownloadModal, SettingsModal},
+    modals::{
+        CommandPaletteModal, DownloadInspectorModal, NewDownloadModal, OpenFileConfirmModal,
+        SettingsModal,
+    },
     state::CoreContext,
     theme::ActiveTheme,
 };
@@ -24,6 +27,7 @@ pub(crate) struct RootLayout {
     sidebar: Entity<Sidebar>,
     settings_morph: Entity<Morph>,
     inspector_morph: Entity<Morph>,
+    open_file_confirm_morph: Entity<Morph>,
 }
 
 impl PageLayout for RootLayout {
@@ -35,11 +39,13 @@ impl PageLayout for RootLayout {
         let sidebar = cx.new(Sidebar::new);
         let settings_morph = SettingsModal::create_morph(cx);
         let inspector_morph = DownloadInspectorModal::create_morph(cx);
+        let open_file_confirm_morph = OpenFileConfirmModal::create_morph(cx);
         Self {
             titlebar,
             sidebar,
             settings_morph,
             inspector_morph,
+            open_file_confirm_morph,
         }
     }
 
@@ -201,6 +207,7 @@ impl PageLayout for RootLayout {
             .children(dock.then_some(Dock))
             .child(self.settings_morph.clone())
             .child(self.inspector_morph.clone())
+            .child(self.open_file_confirm_morph.clone())
             .child(Toaster::new())
     }
 }

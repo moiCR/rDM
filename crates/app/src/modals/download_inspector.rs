@@ -17,7 +17,7 @@ use crate::{
         toaster::{NotifyType, ToasterExt},
     },
     lang::ActiveLang,
-    modals::delete_download::delete_download_morph,
+    modals::{OpenFileConfirmModal, delete_download::delete_download_morph},
     state::CoreContext,
     theme::ActiveTheme,
 };
@@ -859,8 +859,12 @@ impl Render for DownloadInspectorView {
                                     primary_fg,
                                 )
                                 .primary()
-                                .on_click(move |_, _, cx| {
-                                    cx.open_with_system(&file_to_open);
+                                .on_click(move |_, window, cx| {
+                                    OpenFileConfirmModal::open_or_confirm(
+                                        &file_to_open,
+                                        window,
+                                        cx,
+                                    );
                                 }),
                             )
                             .child(

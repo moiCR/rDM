@@ -16,7 +16,7 @@ use crate::{
     filters::{downloads_filter, reset_downloads_filter},
     lang::ActiveLang,
     modals::{
-        NewDownloadModal, delete_download::delete_download_morph,
+        NewDownloadModal, OpenFileConfirmModal, delete_download::delete_download_morph,
         download_inspector::DownloadInspectorView,
     },
     state::{CoreContext, TaskSnapshot, TasksModel},
@@ -564,8 +564,12 @@ impl DownloadsPage {
                                             cx.lang().get("downloads.open_file"),
                                         )
                                         .on_click(
-                                            move |_, _, cx| {
-                                                cx.open_with_system(&file_to_open);
+                                            move |_, window, cx| {
+                                                OpenFileConfirmModal::open_or_confirm(
+                                                    &file_to_open,
+                                                    window,
+                                                    cx,
+                                                );
                                             },
                                         ),
                                     )
