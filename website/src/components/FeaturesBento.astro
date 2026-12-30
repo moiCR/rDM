@@ -1,0 +1,236 @@
+---
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const segments = Array.from({ length: 16 });
+const categories = [
+  { name: 'Video', exts: 'mp4, mkv, webm', on: true },
+  { name: 'Audio', exts: 'mp3, flac, opus', on: true },
+  { name: 'Archives', exts: 'zip, rar, 7z, tar', on: true },
+  { name: 'Programs', exts: 'exe, msi, dmg, appimage', on: false },
+];
+const days = [
+  { label: 'Mon', on: true },
+  { label: 'Tue', on: true },
+  { label: 'Wed', on: true },
+  { label: 'Thu', on: true },
+  { label: 'Fri', on: true },
+  { label: 'Sat', on: false },
+  { label: 'Sun', on: false },
+];
+const securityBadges = [
+  'Minisign updates',
+  'Windows Zone.Identifier',
+  'Executable confirm',
+  'Loopback IPC guard',
+  'Credential stripping',
+  'SHA-256 / MD5 check',
+];
+---
+
+<section id="features" class="page-width scroll-mt-24 py-16 md:py-24" aria-labelledby="features-title">
+  <div class="reveal mb-10 flex flex-wrap items-end justify-between gap-4">
+    <div>
+      <span class="text-[11px] font-medium tracking-[0.14em] text-accent uppercase">Built different</span>
+      <h2 id="features-title" class="mt-2 text-3xl font-semibold tracking-[-0.035em] text-primary-text md:text-4xl">
+        Every control, right where you expect it.
+      </h2>
+    </div>
+    <p class="max-w-sm text-xs leading-relaxed text-muted md:text-sm">
+      Try the interactive previews below — modeled straight from rDM 1.4.0's native GPUI components.
+    </p>
+  </div>
+
+  <div class="grid gap-4 md:grid-cols-12">
+    <article class="rdm-card reveal p-6 md:col-span-7 md:p-7" data-segments-demo>
+      <div class="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <span class="text-[11px] font-medium tracking-[0.1em] text-muted uppercase">Multi-connection engine</span>
+          <h3 class="mt-1.5 text-xl font-semibold tracking-tight text-primary-text">16 parallel segments, zero stalls</h3>
+          <p class="mt-1.5 max-w-md text-xs leading-relaxed text-body">
+            Splits supported downloads into concurrent HTTP ranges with automatic stall detection, flush-on-timeout, and seamless resume.
+          </p>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button type="button" class="rdm-circle-btn" data-seg-toggle aria-label="Pause or resume simulation" title="Pause / Resume">
+            <span data-icon="pause" class="grid place-items-center">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <rect x="6" y="4" width="4" height="16" rx="1" />
+                <rect x="14" y="4" width="4" height="16" rx="1" />
+              </svg>
+            </span>
+            <span data-icon="play" class="grid place-items-center" hidden>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <polygon points="6 4 20 12 6 20 6 4" />
+              </svg>
+            </span>
+          </button>
+          <button type="button" class="rdm-circle-btn" data-seg-replay aria-label="Replay simulation" title="Replay">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+              <path d="M3 3v5h5" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="mt-6 rounded-[18px] border border-border bg-input-background p-4">
+        <div class="mb-3 flex items-center justify-between text-xs">
+          <span class="font-medium text-downloading" data-seg-status>Downloading</span>
+          <div class="flex items-center gap-4 tabular-nums">
+            <span class="text-body" data-seg-speed>58.4 MB/s</span>
+            <span class="font-semibold text-primary-text" data-seg-pct>62.0%</span>
+          </div>
+        </div>
+        <div class="grid grid-cols-8 gap-1.5 sm:grid-cols-16">
+          {segments.map(() => (
+            <div class="seg-bar">
+              <div class="seg-fill" data-seg-fill></div>
+            </div>
+          ))}
+        </div>
+        <div class="mt-3 flex items-center justify-between text-[11px] text-muted">
+          <span>ubuntu-24.04-desktop-amd64.iso</span>
+          <span>16 connections</span>
+        </div>
+      </div>
+    </article>
+
+    <article class="rdm-card rdm-card-interactive reveal flex flex-col justify-between p-6 md:col-span-5 md:p-7" style="--reveal-delay: 80ms;">
+      <div class="flex items-start justify-between gap-4">
+        <div>
+          <span class="text-[11px] font-medium tracking-[0.1em] text-muted uppercase">Native performance</span>
+          <h3 class="mt-1.5 text-xl font-semibold tracking-tight text-primary-text">Rust + Tokio + GPUI</h3>
+          <p class="mt-1.5 text-xs leading-relaxed text-body">
+            GPU-accelerated UI stays silky even at gigabit speeds. Atomic counters coalesce progress updates without blocking frames.
+          </p>
+        </div>
+        <img
+          src={`${base}/images/ferris.svg`}
+          alt="Ferris the Rust crab"
+          width="58"
+          height="39"
+          class="ferris-float h-auto w-14 shrink-0 opacity-90"
+        />
+      </div>
+
+      <div class="mt-6 grid grid-cols-3 gap-2">
+        <div class="rounded-[16px] border border-border bg-input-background p-3">
+          <div class="text-lg font-semibold tracking-tight text-primary-text">32</div>
+          <div class="text-[10px] text-muted">Max threads</div>
+        </div>
+        <div class="rounded-[16px] border border-border bg-input-background p-3">
+          <div class="text-lg font-semibold tracking-tight text-completed">Silent</div>
+          <div class="text-[10px] text-muted">Auto updates</div>
+        </div>
+        <div class="rounded-[16px] border border-border bg-input-background p-3">
+          <div class="text-lg font-semibold tracking-tight text-accent">EN/ES</div>
+          <div class="text-[10px] text-muted">Built-in i18n</div>
+        </div>
+      </div>
+    </article>
+
+    <article class="rdm-card reveal p-6 md:col-span-4 md:p-7" style="--reveal-delay: 120ms;">
+      <span class="text-[11px] font-medium tracking-[0.1em] text-muted uppercase">Smart categories</span>
+      <h3 class="mt-1.5 text-lg font-semibold tracking-tight text-primary-text">Auto-route every file</h3>
+      <div class="mt-5 grid gap-2">
+        {categories.map((cat) => (
+          <div class="flex items-center justify-between gap-3 rounded-[16px] border border-border bg-input-background px-3.5 py-2.5">
+            <div class="min-w-0">
+              <div class="text-xs font-medium text-primary-text">{cat.name}</div>
+              <div class="truncate text-[10px] text-muted">{cat.exts}</div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={cat.on ? 'true' : 'false'}
+              aria-label={`Toggle ${cat.name} category`}
+              class="rdm-switch"
+              data-demo-switch
+            >
+              <span class="rdm-switch-thumb"></span>
+            </button>
+          </div>
+        ))}
+      </div>
+    </article>
+
+    <article class="rdm-card reveal flex flex-col justify-between p-6 md:col-span-4 md:p-7" style="--reveal-delay: 160ms;">
+      <div>
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[11px] font-medium tracking-[0.1em] text-muted uppercase">Scheduler</span>
+          <span class="rounded-full border border-border bg-input-background px-2 py-0.5 text-[10px] font-medium text-completed" data-scheduler-badge>
+            Active · 5 days
+          </span>
+        </div>
+        <h3 class="mt-1.5 text-lg font-semibold tracking-tight text-primary-text">Downloads on your clock</h3>
+        <p class="mt-1.5 text-xs leading-relaxed text-body">
+          Define daytime or overnight windows (e.g. 23:00–06:00), cap scheduled bandwidth, and trigger sleep or shutdown with a 30s cancel banner.
+        </p>
+      </div>
+
+      <div class="mt-5 rounded-[18px] border border-border bg-input-background p-3.5">
+        <div class="mb-2.5 flex items-center justify-between text-[11px]">
+          <span class="text-muted">Active window</span>
+          <span class="font-medium text-primary-text tabular-nums">23:00 – 06:00</span>
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          {days.map((day) => (
+            <button
+              type="button"
+              class="day-pill"
+              data-day-pill
+              aria-pressed={day.on ? 'true' : 'false'}
+            >
+              {day.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    </article>
+
+    <article class="rdm-card reveal flex flex-col justify-between p-6 md:col-span-4 md:p-7" style="--reveal-delay: 200ms;">
+      <div>
+        <span class="text-[11px] font-medium tracking-[0.1em] text-muted uppercase">Morph palette</span>
+        <h3 class="mt-1.5 text-lg font-semibold tracking-tight text-primary-text">Jump anywhere with Ctrl+K</h3>
+        <p class="mt-1.5 text-xs leading-relaxed text-body">
+          One morphing command palette searches downloads, pages, settings, and quick actions from anywhere in the app.
+        </p>
+      </div>
+
+      <button
+        type="button"
+        data-palette-open
+        class="rdm-pill-btn mt-5 h-11 w-full cursor-pointer justify-between px-4 text-xs"
+      >
+        <span class="flex items-center gap-2 text-muted">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8" />
+            <path d="m21 21-4.3-4.3" />
+          </svg>
+          <span>Click to morph palette…</span>
+        </span>
+        <kbd class="rounded-md border border-border bg-surface px-1.5 py-0.5 font-sans text-[10px] text-muted">
+          Ctrl+K
+        </kbd>
+      </button>
+    </article>
+
+    <article class="rdm-card reveal p-6 md:col-span-12 md:p-7" style="--reveal-delay: 120ms;">
+      <div class="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <span class="text-[11px] font-medium tracking-[0.1em] text-completed uppercase">Hardened by default</span>
+          <h3 class="mt-1 text-lg font-semibold tracking-tight text-primary-text">
+            Security built into every layer of the transfer pipeline
+          </h3>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          {securityBadges.map((badge) => (
+            <span class="inline-flex items-center gap-1.5 rounded-full border border-border bg-input-background px-3 py-1.5 text-[11px] font-medium text-body">
+              <span class="size-1.5 rounded-full bg-completed" aria-hidden="true"></span>
+              {badge}
+            </span>
+          ))}
+        </div>
+      </div>
+    </article>
+  </div>
+</section>

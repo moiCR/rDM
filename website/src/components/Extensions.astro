@@ -3,9 +3,20 @@ import DownloadCard from './DownloadCard.astro';
 import { extensions } from '../data/downloads';
 ---
 
-<section id="extensions" aria-labelledby="extension-title" class="mt-18 scroll-mt-10">
-  <div class="mb-6 flex items-baseline justify-between gap-4"><h2 id="extension-title" class="text-3xl tracking-tight text-primary-text">Extensions</h2><span class="text-xs text-muted">Connect your browser</span></div>
-  <div class="grid gap-2.5 sm:grid-cols-2">
-    {extensions.map(({ label, icon, detail, href }) => <DownloadCard label={label} icon={icon} detail={detail} href={href} />)}
+<section id="extensions" aria-labelledby="extension-title" class="page-width scroll-mt-24 py-12 md:py-20">
+  <div class="reveal mb-8 flex flex-wrap items-end justify-between gap-4">
+    <div>
+      <span class="text-[11px] font-medium tracking-[0.1em] text-accent uppercase">Browser integration</span>
+      <h2 id="extension-title" class="mt-2 text-3xl font-semibold tracking-[-0.035em] text-primary-text md:text-4xl">
+        Extensions
+      </h2>
+    </div>
+    <span class="text-xs text-muted">Instant capture, media detection & authenticated cookies</span>
+  </div>
+
+  <div class="reveal grid gap-3 md:grid-cols-3" style="--reveal-delay: 80ms;">
+    {extensions.map((ext) => (
+      <DownloadCard {...ext} />
+    ))}
   </div>
 </section>

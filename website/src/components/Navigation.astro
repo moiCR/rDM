@@ -1,17 +1,87 @@
 ---
 import PlatformIcon from './PlatformIcon.astro';
-import { repository } from '../data/downloads';
+import { currentVersion, repository } from '../data/downloads';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 ---
 
-<header class="page-width grid h-24 grid-cols-[1fr_auto_1fr] items-center md:h-28">
-  <a class="w-fit" href="#" aria-label="Rust Download Manager home">
-    <img src={`${base}/images/app-icon.png`} alt="Rust Download Manager" width="48" height="48" class="size-10 object-contain md:size-12" />
-  </a>
-  <nav aria-label="Main navigation" class="flex gap-5 rounded-full border border-border bg-surface px-5 py-3 text-xs md:gap-8 md:px-7 md:py-3.5 md:text-sm">
-    <a class="transition-colors hover:text-primary-text" href="#download">Download</a>
-    <a class="transition-colors hover:text-primary-text" href="#extensions">Extensions</a>
-  </nav>
-  <a class="justify-self-end opacity-75 transition-opacity hover:opacity-100" href={repository} aria-label="Rust Download Manager on GitHub"><PlatformIcon name="github" class="size-5 invert md:size-6" /></a>
+<header class="sticky top-0 z-50 pt-4 pb-2">
+  <div class="page-width">
+    <div class="nav-shell grid h-14 grid-cols-[1fr_auto_1fr] items-center gap-3 rounded-full border border-border px-3 md:px-4">
+      <a class="flex w-fit items-center gap-2.5 rounded-full pr-2 transition-opacity hover:opacity-90" href="#" aria-label="rDM home">
+        <img
+          src={`${base}/images/app-icon.png`}
+          alt="rDM icon"
+          width="32"
+          height="32"
+          class="size-8 rounded-lg object-contain"
+        />
+        <span class="text-sm font-semibold tracking-tight text-primary-text">rDM</span>
+        <span
+          class="hidden rounded-full border border-border bg-input-background px-2 py-0.5 text-[10px] font-medium text-muted sm:inline-flex"
+          data-release-version
+        >
+          {currentVersion}
+        </span>
+      </a>
+
+      <button
+        type="button"
+        data-palette-open
+        aria-label="Search rDM (Ctrl+K)"
+        class="rdm-pill-btn h-9 min-w-[168px] cursor-pointer justify-between px-3.5 text-xs sm:min-w-[240px]"
+      >
+        <span class="flex items-center gap-2 text-muted">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8" />
+            <path d="m21 21-4.3-4.3" />
+          </svg>
+          <span>Search rDM…</span>
+        </span>
+        <kbd class="hidden rounded-md border border-border bg-surface px-1.5 py-0.5 font-sans text-[10px] text-muted sm:inline-flex">
+          Ctrl+K
+        </kbd>
+      </button>
+
+      <div class="flex items-center justify-end gap-1.5">
+        <nav aria-label="Main navigation" class="mr-1 hidden items-center gap-4 text-xs font-medium lg:flex">
+          <a class="text-muted transition-colors hover:text-primary-text" href="#features">Features</a>
+          <a class="text-muted transition-colors hover:text-primary-text" href="#gallery">Gallery</a>
+          <a class="text-muted transition-colors hover:text-primary-text" href="#download">Download</a>
+          <a class="text-muted transition-colors hover:text-primary-text" href="#extensions">Extensions</a>
+        </nav>
+
+        <button
+          type="button"
+          class="rdm-circle-btn"
+          data-theme-toggle
+          aria-label="Switch to light theme"
+          title="Toggle theme"
+        >
+          <span data-theme-icon="moon" class="grid place-items-center">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+            </svg>
+          </span>
+          <span data-theme-icon="sun" class="grid place-items-center" hidden>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+            </svg>
+          </span>
+        </button>
+
+        <a
+          class="rdm-circle-btn"
+          href={repository}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="rDM on GitHub"
+          title="GitHub"
+        >
+          <PlatformIcon name="github" class="size-4" />
+        </a>
+      </div>
+    </div>
+  </div>
 </header>

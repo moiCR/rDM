@@ -9,10 +9,48 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="Download Rust Download Manager (rDM) for Windows and Linux, with extensions for Chrome, Firefox, and Edge." />
+    <meta
+      name="description"
+      content="rDM (Rust Download Manager) — High-performance desktop download manager built with Rust, Tokio, and GPUI for Windows, macOS, and Linux, with browser extensions for Chrome, Firefox, and Edge."
+    />
+    <meta property="og:title" content="rDM — Rust Download Manager" />
+    <meta
+      property="og:description"
+      content="Multi-connection downloads, smart categories, scheduler, built-in yt-dlp, signed updates, and native GPUI speed."
+    />
+    <meta property="og:type" content="website" />
     <meta name="theme-color" content="#070708" />
     <link rel="icon" type="image/png" href={`${base}/images/app-icon.png`} />
-    <title>Rust Download Manager — Keep it flowing.</title>
+    <link
+      rel="preload"
+      href={`${base}/fonts/Geist-Regular.ttf`}
+      as="font"
+      type="font/ttf"
+      crossorigin
+    />
+    <link
+      rel="preload"
+      href={`${base}/fonts/Geist-SemiBold.ttf`}
+      as="font"
+      type="font/ttf"
+      crossorigin
+    />
+    <title>rDM — Rust Download Manager</title>
+    <script is:inline>
+      (() => {
+        try {
+          const saved = localStorage.getItem('rdm-theme');
+          if (saved === 'light') {
+            document.documentElement.dataset.theme = 'light';
+            const meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', '#f0f4fa');
+          }
+        } catch {}
+      })();
+    </script>
   </head>
-  <body class="bg-background font-sans text-body antialiased"><slot /></body>
+  <body class="bg-background font-sans text-body antialiased">
+    <div class="ambient-backdrop" aria-hidden="true"></div>
+    <slot />
+  </body>
 </html>

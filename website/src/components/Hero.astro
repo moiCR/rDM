@@ -1,24 +1,146 @@
 ---
-import Ferris from './Ferris.astro';
+import { Image } from 'astro:assets';
 import PlatformIcon from './PlatformIcon.astro';
+import { currentVersion } from '../data/downloads';
+import { showcaseSlides } from '../data/showcase';
 ---
 
-<section class="hero page-width" aria-labelledby="hero-title">
-  <h1 id="hero-title" class="hero-title text-primary-text">Rust<br />Download Manager<span class="text-accent">.</span></h1>
-  <Ferris />
-  <div class="hero-copy">
-    <p class="mb-5 text-[clamp(25px,2.2vw,34px)] leading-[1.15] tracking-[-.035em] text-primary-text">A download manager.<br />Built to keep up.</p>
-    <p class="mb-6 text-sm leading-relaxed md:text-base">Your files. Your browser.<br />One uninterrupted flow.</p>
-    <a class="inline-flex items-center gap-3 rounded-full border border-primary-border bg-primary-fill px-5 py-3.5 text-sm text-primary-text transition-colors hover:bg-surface-hover" id="primary-download" href="#download">
-      <span>Download</span>
-      <span data-primary-icon="Windows" hidden><PlatformIcon name="windows" class="size-5" /></span>
-      <span data-primary-icon="Linux" hidden><PlatformIcon name="linux" class="size-5" /></span>
-    </a>
-    <a class="mt-4 ml-5 block w-fit text-xs text-muted transition-colors hover:text-accent" href="#download">All downloads ↓</a>
+<section class="page-width pt-12 pb-16 md:pt-16 md:pb-24" aria-labelledby="hero-title">
+  <div class="mx-auto flex max-w-3xl flex-col items-center text-center">
+    <div class="reveal inline-flex items-center gap-2 rounded-full border border-border bg-surface px-3.5 py-1.5 text-xs text-body">
+      <span class="status-dot-pulse size-2 rounded-full bg-completed" aria-hidden="true"></span>
+      <span>Engine Ready</span>
+      <span class="text-border-strong" aria-hidden="true">·</span>
+      <span class="font-medium text-primary-text" data-release-version>{currentVersion}</span>
+      <span class="text-border-strong" aria-hidden="true">·</span>
+      <span class="text-muted">Rust + GPUI</span>
+    </div>
+
+    <h1
+      id="hero-title"
+      class="reveal mt-7 text-[clamp(42px,6.2vw,78px)] font-semibold leading-[1.03] tracking-[-0.045em] text-primary-text"
+      style="--reveal-delay: 60ms;"
+    >
+      Downloads that move<br />at <span class="text-accent">full speed.</span>
+    </h1>
+
+    <p
+      class="reveal mt-6 max-w-xl text-sm leading-relaxed text-body md:text-base"
+      style="--reveal-delay: 120ms;"
+    >
+      A minimal, native download manager built with Rust, Tokio, and GPUI. Up to 32 parallel
+      connections, smart categories, scheduler, built-in yt-dlp, and signed silent updates.
+    </p>
+
+    <div
+      class="reveal mt-8 flex flex-wrap items-center justify-center gap-3"
+      style="--reveal-delay: 180ms;"
+    >
+      <a
+        id="primary-download"
+        href="#download"
+        class="rdm-primary-btn h-11 px-6 text-sm"
+      >
+        <span data-primary-icon="Windows" hidden><PlatformIcon name="windows" class="size-4" /></span>
+        <span data-primary-icon="macOS" hidden><PlatformIcon name="macos" class="size-4 invert" /></span>
+        <span data-primary-icon="Linux" hidden><PlatformIcon name="linux" class="size-4" /></span>
+        <span data-primary-label>Download rDM</span>
+        <span class="opacity-80" aria-hidden="true">↓</span>
+      </a>
+
+      <button
+        type="button"
+        data-palette-open
+        class="rdm-pill-btn h-11 cursor-pointer px-5 text-sm font-medium"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8" />
+          <path d="m21 21-4.3-4.3" />
+        </svg>
+        <span>Explore UI</span>
+        <kbd class="rounded-md border border-border bg-surface px-1.5 py-0.5 font-sans text-[10px] text-muted">
+          Ctrl+K
+        </kbd>
+      </button>
+    </div>
   </div>
-  <div class="hero-caption text-primary-text">
-    <span class="text-[9px] tracking-[.18em] text-muted md:text-[10px]">BUILT WITH RUST. MADE FOR YOU.</span>
-    <p><em>Keep it</em><br />flowing.</p>
+
+  <div class="reveal mt-12 md:mt-16" style="--reveal-delay: 240ms;">
+    <div class="mb-4 flex justify-center">
+      <div class="hero-tab-track" role="tablist" aria-label="App views" data-hero-tabs>
+        <div class="hero-tab-indicator" data-hero-indicator aria-hidden="true"></div>
+        {showcaseSlides.map((slide, index) => (
+          <button
+            type="button"
+            role="tab"
+            class="hero-tab-btn"
+            data-hero-tab={slide.id}
+            aria-selected={index === 0 ? 'true' : 'false'}
+          >
+            {slide.label}
+          </button>
+        ))}
+      </div>
+    </div>
+
+    <div class="hero-frame rdm-card rounded-[24px] border border-border-strong bg-surface p-2 md:p-3">
+      <div class="relative aspect-[16/10] w-full overflow-hidden rounded-[16px] bg-background">
+        {showcaseSlides.map((slide, index) => (
+          <div
+            class="hero-slide-layer absolute inset-0"
+            data-hero-slide={slide.id}
+            data-active={index === 0 ? 'true' : 'false'}
+            data-label={slide.label}
+            data-tag={slide.tag}
+            data-title={slide.title}
+            data-description={slide.description}
+          >
+            <Image
+              src={slide.image}
+              alt={slide.alt}
+              widths={[640, 1024, 1440]}
+              sizes="(min-width: 1280px) 1180px, 94vw"
+              format="webp"
+              quality={88}
+              loading={index === 0 ? 'eager' : 'lazy'}
+              class="size-full object-contain bg-[#070708]"
+            />
+          </div>
+        ))}
+
+        <button
+          type="button"
+          data-hero-expand
+          data-lightbox-open={showcaseSlides[0].id}
+          aria-label="Expand screenshot"
+          class="rdm-pill-btn absolute right-3 bottom-3 z-10 h-9 cursor-pointer bg-surface/90 px-3.5 text-xs font-medium text-primary-text backdrop-blur-md"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="15 3 21 3 21 9" />
+            <polyline points="9 21 3 21 3 15" />
+            <line x1="21" y1="3" x2="14" y2="10" />
+            <line x1="3" y1="21" x2="10" y2="14" />
+          </svg>
+          <span>Expand</span>
+        </button>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-3 px-3 pt-3.5 pb-1.5 md:px-4">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <span
+            class="rounded-full border border-border bg-input-background px-2.5 py-0.5 text-[10px] font-medium text-accent"
+            data-hero-caption-tag
+          >
+            {showcaseSlides[0].tag}
+          </span>
+          <strong class="text-sm font-semibold text-primary-text" data-hero-caption-title>
+            {showcaseSlides[0].title}
+          </strong>
+        </div>
+        <p class="text-xs text-muted" data-hero-caption-desc>
+          {showcaseSlides[0].description}
+        </p>
+      </div>
+    </div>
   </div>
-  <span class="absolute bottom-5 text-[8px] tracking-[.15em] text-muted md:text-[9px]" aria-hidden="true">01 / DOWNLOAD WITHOUT THE DRAG</span>
 </section>

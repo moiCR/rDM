@@ -3,10 +3,22 @@ import DownloadCard from './DownloadCard.astro';
 import { applications, releasePage } from '../data/downloads';
 ---
 
-<section id="download" aria-labelledby="app-title" class="scroll-mt-10">
-  <div class="mb-6 flex flex-wrap items-baseline justify-between gap-3"><h2 id="app-title" class="text-3xl tracking-tight text-primary-text">Download</h2><span class="text-xs text-muted">Rust Download Manager · Windows & Linux</span></div>
-  <div class="grid gap-2.5 sm:grid-cols-2">
-    {applications.map((application) => <DownloadCard {...application} href={releasePage} />)}
+<section id="download" aria-labelledby="app-title" class="page-width scroll-mt-24 py-16 md:py-24">
+  <div class="reveal mb-8 flex flex-wrap items-end justify-between gap-4">
+    <div>
+      <span class="text-[11px] font-medium tracking-[0.1em] text-accent uppercase">Get rDM</span>
+      <h2 id="app-title" class="mt-2 text-3xl font-semibold tracking-[-0.035em] text-primary-text md:text-4xl">
+        Download
+      </h2>
+    </div>
+    <span class="text-xs text-muted" id="release-status" aria-live="polite">
+      Choose your platform · Windows, macOS & Linux
+    </span>
   </div>
-  <p class="mt-4 text-xs leading-relaxed text-muted" id="release-status" aria-live="polite">Choose your platform. Get the latest release from GitHub.</p>
+
+  <div class="reveal grid gap-3 sm:grid-cols-2 lg:grid-cols-3" style="--reveal-delay: 80ms;">
+    {applications.map((application) => (
+      <DownloadCard {...application} href={releasePage} />
+    ))}
+  </div>
 </section>
