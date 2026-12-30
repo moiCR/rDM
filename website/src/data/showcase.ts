@@ -24,7 +24,7 @@ export const showcaseSlides: ShowcaseSlide[] = [
     tag: 'Dashboard',
     title: 'Everything at a glance.',
     description: 'Engine status, global speed limit, active tasks, and a 365-day download heatmap.',
-    alt: 'rDM 1.4.0 dashboard showing engine status Ready, Unlimited speed limit, active tasks, transfer card, and 365-day download history.',
+    alt: 'rDM 1.5 dashboard showing engine status Ready, Unlimited speed limit, active tasks, transfer card, and 365-day download history.',
   },
   {
     id: 'downloads',

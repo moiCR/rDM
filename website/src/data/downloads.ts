@@ -3,7 +3,7 @@ export const releasePage = `${repository}/releases/latest`;
 export const releaseApi = 'https://api.github.com/repos/moiCR/rDM/releases/latest';
 export const changelogUrl = `${repository}/blob/dev/CHANGELOG.md`;
 export const privacyUrl = `${repository}/blob/dev/PRIVACY.md`;
-export const currentVersion = 'v1.4.0';
+export const currentVersion = 'v1.5.0';
 
 export const applications = [
   { label: 'Windows', detail: 'NSIS installer · x64', format: 'installer', icon: 'windows', badge: 'Recommended' },
