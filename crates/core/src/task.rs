@@ -244,8 +244,8 @@ pub struct Task {
     category_id: RwLock<Option<String>>,
     pub post_process: Option<PostProcessAction>,
     pub checksum: Option<ExpectedChecksum>,
-    pub headers: Vec<(String, String)>,
-    pub cookies: Option<String>,
+    headers: RwLock<Vec<(String, String)>>,
+    cookies: RwLock<Option<String>>,
     max_speed_bytes_per_sec: AtomicU64,
     state: RwLock<TaskState>,
     segments: RwLock<Vec<Arc<DownloadSegment>>>,
@@ -337,8 +337,8 @@ impl Task {
             category_id: RwLock::new(None),
             post_process,
             checksum,
-            headers,
-            cookies,
+            headers: RwLock::new(headers),
+            cookies: RwLock::new(cookies),
             max_speed_bytes_per_sec: AtomicU64::new(max_speed_bytes_per_sec),
             state: RwLock::new(TaskState::new(TaskStatus::Pending)),
             segments: RwLock::new(Vec::new()),
@@ -399,6 +399,45 @@ impl Task {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *guard = new_referer;
+    }
+
+    pub fn headers(&self) -> Vec<(String, String)> {
+        self.headers
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub fn set_headers(&self, headers: Vec<(String, String)>) {
+        let mut guard = self
+            .headers
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = headers;
+    }
+
+    pub fn cookies(&self) -> Option<String> {
+        self.cookies
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub fn set_cookies(&self, cookies: Option<String>) {
+        let mut guard = self
+            .cookies
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = cookies;
+    }
+
+    pub fn clear_sensitive_credentials(&self) {
+        self.set_cookies(None);
+        let mut guard = self
+            .headers
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.retain(|(name, _)| !is_sensitive_header(name));
     }
 
     pub fn max_speed_bytes_per_sec(&self) -> u64 {
@@ -492,6 +531,20 @@ impl Task {
             .into_iter()
             .map(|s| s.to_persisted())
             .collect();
+        let strip_credentials = matches!(status, TaskStatus::Completed | TaskStatus::Cancelled);
+        let headers = if strip_credentials {
+            self.headers()
+                .into_iter()
+                .filter(|(name, _)| !is_sensitive_header(name))
+                .collect()
+        } else {
+            self.headers()
+        };
+        let cookies = if strip_credentials {
+            None
+        } else {
+            self.cookies()
+        };
         PersistedTask {
             id: self.id,
             url: self.url(),
@@ -507,8 +560,8 @@ impl Task {
             segments,
             post_process: self.post_process.clone(),
             checksum: self.checksum.clone(),
-            headers: self.headers.clone(),
-            cookies: self.cookies.clone(),
+            headers,
+            cookies,
             max_speed_bytes_per_sec: self.max_speed_bytes_per_sec(),
         }
     }
@@ -542,8 +595,8 @@ impl Task {
             category_id: RwLock::new(persisted.category_id),
             post_process: persisted.post_process,
             checksum: persisted.checksum,
-            headers: persisted.headers,
-            cookies: persisted.cookies,
+            headers: RwLock::new(persisted.headers),
+            cookies: RwLock::new(persisted.cookies),
             max_speed_bytes_per_sec: AtomicU64::new(persisted.max_speed_bytes_per_sec),
             state: RwLock::new(TaskState {
                 completed_at: (status == TaskStatus::Completed)
@@ -555,6 +608,13 @@ impl Task {
             cancellation_token: RwLock::new(CancellationToken::new()),
         }
     }
+}
+
+pub(crate) fn is_sensitive_header(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "authorization" | "proxy-authorization" | "cookie" | "set-cookie"
+    )
 }
 
 #[cfg(test)]
@@ -701,10 +761,10 @@ mod tests {
         assert_eq!(restored.created_at, task.created_at);
         assert_eq!(restored.checksum, Some(sha));
         assert_eq!(
-            restored.headers,
+            restored.headers(),
             vec![("X-Token".to_string(), "abc".to_string())]
         );
-        assert_eq!(restored.cookies.as_deref(), Some("session=xyz"));
+        assert_eq!(restored.cookies().as_deref(), Some("session=xyz"));
         assert_eq!(restored.max_speed_bytes_per_sec(), 131_072);
 
         let mut legacy = task.to_persisted();

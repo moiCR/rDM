@@ -613,6 +613,7 @@ impl DownloadModule {
                     task.set_status(TaskStatus::Failed(err.to_string()));
                 } else {
                     task.set_status(TaskStatus::Completed);
+                    task.clear_sensitive_credentials();
                 }
                 let _ = self.save_state().await;
                 let download = Arc::clone(self);
@@ -676,6 +677,7 @@ impl DownloadModule {
                     monitor_task.set_status(TaskStatus::Failed(err.to_string()));
                 } else {
                     monitor_task.set_status(TaskStatus::Completed);
+                    monitor_task.clear_sensitive_credentials();
                 }
             } else {
                 let error_text = match failure_reason {
@@ -717,6 +719,7 @@ impl DownloadModule {
                         {
                             TaskStatus::Failed(err.to_string())
                         } else {
+                            task.clear_sensitive_credentials();
                             TaskStatus::Completed
                         }
                     }
@@ -774,6 +777,7 @@ impl DownloadModule {
         }
         self.remove_from_queue(task_id).await;
         task.cancel();
+        task.clear_sensitive_credentials();
         let _ = self.save_state().await;
         drop(dispatch);
         self.process_queue().await;
@@ -918,7 +922,7 @@ impl DownloadModule {
             return Err(EngineError::InvalidUrl(trimmed_url.to_string()));
         }
 
-        let (headers, cookies, effective_referer, expected_size) = {
+        let (headers, cookies, effective_referer, expected_size, strip_credentials) = {
             let task = self.get_task(task_id).await?;
             let status = task.status();
             if is_active(&status)
@@ -933,11 +937,29 @@ impl DownloadModule {
                     "Cannot refresh URL while task {task_id} is in state {status:?}"
                 )));
             }
+            let old_url = reqwest::Url::parse(&task.url()).ok();
+            let same_host_no_downgrade = old_url.is_some_and(|old| {
+                old.host_str()
+                    .zip(parsed.host_str())
+                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+                    && !(old.scheme() == "https" && parsed.scheme() == "http")
+            });
+            let strip = !same_host_no_downgrade;
+            let probe_headers = if strip {
+                task.headers()
+                    .into_iter()
+                    .filter(|(name, _)| !crate::task::is_sensitive_header(name))
+                    .collect()
+            } else {
+                task.headers()
+            };
+            let probe_cookies = if strip { None } else { task.cookies() };
             (
-                task.headers.clone(),
-                task.cookies.clone(),
+                probe_headers,
+                probe_cookies,
                 new_referer.clone().or_else(|| task.referer()),
                 task.total_size,
+                strip,
             )
         };
 
@@ -974,6 +996,9 @@ impl DownloadModule {
             )));
         }
 
+        if strip_credentials {
+            task.clear_sensitive_credentials();
+        }
         task.set_url(probe.url);
         if let Some(referer) = new_referer {
             task.set_referer(Some(referer));
@@ -1071,13 +1096,15 @@ async fn download_worker(
         let bytes_before = segment.downloaded_bytes.load(Ordering::Relaxed);
         let task_url = task.url();
         let task_referer = task.referer();
+        let task_headers = task.headers();
+        let task_cookies = task.cookies();
         let request = stream_request(
             &client,
             &task_url,
             task_referer.as_deref(),
             stream_user_agent(&task_url),
-            &task.headers,
-            task.cookies.as_deref(),
+            &task_headers,
+            task_cookies.as_deref(),
         );
         let result = download_to_path(
             request,
@@ -1634,6 +1661,93 @@ mod tests {
         let cleared = engine.clear_completed_tasks().await?;
         assert_eq!(cleared, 1);
         assert_eq!(engine.all_tasks().await.len(), 2);
+
+        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn refresh_url_strips_credentials_on_cross_host_and_completion_clears_them()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = std::env::temp_dir().join(format!("rdm_creds_test_{}", Uuid::new_v4()));
+        let cfg = EngineConfig::new(
+            1,
+            temp_dir.join("dl"),
+            temp_dir.join("state"),
+            "rDM-test".to_string(),
+        );
+        let config_mgr = Arc::new(ConfigManager::from_config(cfg));
+        let disk_mgr = Arc::new(DiskManager::new());
+        let engine = Engine::new(config_mgr, disk_mgr)?;
+
+        let task_id = Uuid::new_v4();
+        let task = Arc::new(Task::new_configured(
+            task_id,
+            "https://origin-a.example/file.bin".to_string(),
+            temp_dir.join("dl").join("file.bin"),
+            3,
+            1,
+            None,
+            None,
+            None,
+            vec![
+                ("Authorization".to_string(), "Bearer topsecret".to_string()),
+                ("X-Custom".to_string(), "keep".to_string()),
+            ],
+            Some("session=secret".to_string()),
+            0,
+        ));
+        task.set_status(TaskStatus::Paused);
+        engine
+            .download
+            .tasks
+            .write()
+            .await
+            .insert(task_id, Arc::clone(&task));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return String::new();
+            };
+            let mut buf = [0u8; 4096];
+            let n = tokio::io::AsyncReadExt::read(&mut socket, &mut buf)
+                .await
+                .unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let _ = tokio::io::AsyncWriteExt::write_all(
+                &mut socket,
+                b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+            req
+        });
+
+        let new_url = format!("http://{addr}/file.bin");
+        engine.refresh_task_url(task_id, &new_url, None).await?;
+        let received = server.await?.to_ascii_lowercase();
+        assert!(!received.contains("authorization:"));
+        assert!(!received.contains("cookie:"));
+        assert!(received.contains("x-custom: keep"));
+        assert_eq!(task.cookies(), None);
+        assert_eq!(
+            task.headers(),
+            vec![("X-Custom".to_string(), "keep".to_string())]
+        );
+
+        task.set_headers(vec![
+            ("Authorization".to_string(), "Bearer again".to_string()),
+            ("X-Custom".to_string(), "keep".to_string()),
+        ]);
+        task.set_cookies(Some("session=again".to_string()));
+        task.set_status(TaskStatus::Completed);
+        let persisted = task.to_persisted();
+        assert_eq!(persisted.cookies, None);
+        assert_eq!(
+            persisted.headers,
+            vec![("X-Custom".to_string(), "keep".to_string())]
+        );
 
         let _ = tokio::fs::remove_dir_all(&temp_dir).await;
         Ok(())

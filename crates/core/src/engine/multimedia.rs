@@ -187,6 +187,11 @@ impl MultimediaModule {
     }
 
     pub(super) async fn probe_media(self: &Arc<Self>, url: &str) -> Result<MediaProbe, String> {
+        let parsed = reqwest::Url::parse(url.trim())
+            .map_err(|_| "Only http and https URLs are supported.".to_string())?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err("Only http and https URLs are supported.".to_string());
+        }
         let binary = self.ensure_ytdlp().await?;
         let mut command = tokio::process::Command::new(&binary);
         command
@@ -194,7 +199,8 @@ impl MultimediaModule {
             .arg("--no-playlist")
             .arg("--no-warnings")
             .arg("--skip-download")
-            .arg(url)
+            .arg("--")
+            .arg(parsed.as_str())
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
@@ -485,6 +491,13 @@ impl MultimediaModule {
         &self,
         video_id: &str,
     ) -> Result<Vec<YouTubeFormat>, EngineError> {
+        if video_id.len() != 11
+            || !video_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(EngineError::InvalidUrl(video_id.to_string()));
+        }
         let visitor_data = self.fetch_youtube_visitor_data(video_id).await;
 
         let mut client_obj = serde_json::json!({
@@ -1082,6 +1095,13 @@ async fn check_ffmpeg_binary(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn safe_ffmpeg_path(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    std::path::absolute(path).unwrap_or_else(|_| Path::new(".").join(path))
+}
+
 async fn run_ffmpeg_mux(
     ffmpeg: &Path,
     video_path: &Path,
@@ -1092,15 +1112,15 @@ async fn run_ffmpeg_mux(
     cmd.kill_on_drop(true)
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
         .arg("-i")
-        .arg(video_path)
+        .arg(safe_ffmpeg_path(video_path))
         .arg("-i")
-        .arg(audio_path)
+        .arg(safe_ffmpeg_path(audio_path))
         .arg("-c")
         .arg("copy")
         .arg("-movflags")
         .arg("+faststart")
         .args(["-f", "mp4"])
-        .arg(output_path);
+        .arg(safe_ffmpeg_path(output_path));
 
     #[cfg(target_os = "windows")]
     cmd.creation_flags(0x08000000);
@@ -1122,18 +1142,19 @@ async fn run_ffmpeg_mp3(
     output_path: &Path,
     bitrate_kbps: u32,
 ) -> Result<(), String> {
+    let clamped_bitrate = bitrate_kbps.clamp(32, 320);
     let mut cmd = tokio::process::Command::new(ffmpeg);
     cmd.kill_on_drop(true)
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
         .arg("-i")
-        .arg(audio_path)
+        .arg(safe_ffmpeg_path(audio_path))
         .arg("-vn")
         .arg("-c:a")
         .arg("libmp3lame")
         .arg("-b:a")
-        .arg(format!("{bitrate_kbps}k"))
+        .arg(format!("{clamped_bitrate}k"))
         .args(["-f", "mp3"])
-        .arg(output_path);
+        .arg(safe_ffmpeg_path(output_path));
 
     #[cfg(target_os = "windows")]
     cmd.creation_flags(0x08000000);
@@ -1180,13 +1201,15 @@ async fn download_companion_stream(
 
         let bytes_before = seg.downloaded_bytes.load(Ordering::Relaxed);
         let referer = task.referer();
+        let task_headers = task.headers();
+        let task_cookies = task.cookies();
         let request = stream_request(
             &client,
             &url,
             referer.as_deref(),
             stream_user_agent(&url),
-            &task.headers,
-            task.cookies.as_deref(),
+            &task_headers,
+            task_cookies.as_deref(),
         );
         let result = download_to_path(
             request,

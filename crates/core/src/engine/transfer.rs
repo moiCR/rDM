@@ -268,8 +268,23 @@ pub(crate) fn decode_and_sanitize_filename(raw_name: &str) -> String {
         .decode_utf8_lossy()
         .into_owned();
 
-    let sanitized: String = decoded
+    let last_segment = decoded
+        .split(['/', '\\'])
+        .rfind(|segment| !segment.trim().is_empty())
+        .unwrap_or("");
+
+    let sanitized: String = last_segment
         .chars()
+        .filter(|&c| {
+            !matches!(
+                c,
+                '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{061C}'
+            )
+        })
         .map(|c| match c {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
             c if c.is_control() => '_',
@@ -278,13 +293,59 @@ pub(crate) fn decode_and_sanitize_filename(raw_name: &str) -> String {
         .collect();
 
     let normalized: String = sanitized.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = normalized.trim().trim_end_matches(['.', ' ']);
 
-    let trimmed = normalized.trim();
-    if trimmed.is_empty() {
-        "download.bin".to_string()
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return "download.bin".to_string();
+    }
+
+    let stem_before_dot = trimmed.split('.').next().unwrap_or(trimmed);
+    let is_windows_reserved = matches!(
+        stem_before_dot.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+
+    let safe = if is_windows_reserved {
+        format!("_{trimmed}")
     } else {
         trimmed.to_string()
+    };
+
+    if safe.chars().count() <= 200 {
+        return safe;
     }
+
+    if let Some((stem, ext)) = safe.rsplit_once('.')
+        && !stem.is_empty()
+        && !ext.is_empty()
+        && ext.chars().count() + 1 < 200
+    {
+        let keep = 200 - ext.chars().count() - 1;
+        let prefix: String = stem.chars().take(keep).collect();
+        return format!("{prefix}.{ext}");
+    }
+    safe.chars().take(200).collect()
 }
 pub(super) fn extract_file_name_from_url(url_str: &str) -> String {
     if let Ok(parsed_url) = reqwest::Url::parse(url_str)
@@ -509,5 +570,30 @@ mod tests {
         server.abort();
         let _ = tokio::fs::remove_dir_all(&temp_dir).await;
         Ok(())
+    }
+
+    #[test]
+    fn sanitize_filename_blocks_traversal_reserved_names_and_bidi() {
+        assert_eq!(decode_and_sanitize_filename("../../etc/passwd"), "passwd");
+        assert_eq!(
+            decode_and_sanitize_filename("..\\..\\windows\\system32\\cmd.exe"),
+            "cmd.exe"
+        );
+        assert_eq!(decode_and_sanitize_filename("CON.txt"), "_CON.txt");
+        assert_eq!(decode_and_sanitize_filename("nul"), "_nul");
+        assert_eq!(decode_and_sanitize_filename("com1.tar.gz"), "_com1.tar.gz");
+        assert_eq!(decode_and_sanitize_filename("file.exe...  "), "file.exe");
+        assert_eq!(
+            decode_and_sanitize_filename("report\u{202E}gpj.exe"),
+            "reportgpj.exe"
+        );
+        assert_eq!(decode_and_sanitize_filename(".."), "download.bin");
+        assert_eq!(decode_and_sanitize_filename("."), "download.bin");
+        assert_eq!(decode_and_sanitize_filename("   "), "download.bin");
+
+        let long_name = format!("{}.zip", "a".repeat(250));
+        let clamped = decode_and_sanitize_filename(&long_name);
+        assert!(clamped.chars().count() <= 200);
+        assert!(clamped.ends_with(".zip"));
     }
 }

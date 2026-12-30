@@ -115,6 +115,23 @@ pub(super) fn build_http_client(
         .read_timeout(std::time::Duration::from_secs(25))
         .pool_idle_timeout(Some(std::time::Duration::from_secs(30)))
         .pool_max_idle_per_host(32)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 {
+                return attempt.error("too many redirects");
+            }
+            if !matches!(attempt.url().scheme(), "http" | "https") {
+                return attempt.error("unsupported redirect scheme");
+            }
+            if attempt
+                .previous()
+                .last()
+                .is_some_and(|prev| prev.scheme() == "https")
+                && attempt.url().scheme() == "http"
+            {
+                return attempt.error("refusing insecure HTTPS-to-HTTP redirect");
+            }
+            attempt.follow()
+        }))
         .default_headers(headers)
         .user_agent(&engine_config.user_agent);
 
@@ -372,5 +389,87 @@ impl Engine {
 
     pub async fn all_tasks(&self) -> Vec<Arc<Task>> {
         self.download.all_tasks().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn redirect_policy_strips_credentials_cross_origin_and_blocks_bad_schemes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let client = build_http_client(&EngineConfig::default())?;
+
+        let target_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let target_addr = target_listener.local_addr()?;
+        let target = tokio::spawn(async move {
+            let Ok((mut socket, _)) = target_listener.accept().await else {
+                return String::new();
+            };
+            let mut buf = [0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+            req
+        });
+
+        let redirect_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let redirect_addr = redirect_listener.local_addr()?;
+        let redirect = tokio::spawn(async move {
+            let Ok((mut socket, _)) = redirect_listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{target_addr}/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+        });
+
+        let resp = client
+            .get(format!("http://{redirect_addr}/start"))
+            .header(reqwest::header::COOKIE, "session=secret")
+            .header(reqwest::header::AUTHORIZATION, "Bearer secret")
+            .send()
+            .await?;
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let received = target.await?.to_ascii_lowercase();
+        assert!(!received.contains("cookie:"));
+        assert!(!received.contains("authorization:"));
+        let _ = redirect.await;
+
+        let bad_scheme_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let bad_scheme_addr = bad_scheme_listener.local_addr()?;
+        let bad_srv = tokio::spawn(async move {
+            let Ok((mut socket, _)) = bad_scheme_listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket
+                .write_all(b"HTTP/1.1 302 Found\r\nLocation: file:///etc/passwd\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+        });
+        let result = client
+            .get(format!("http://{bad_scheme_addr}/start"))
+            .send()
+            .await;
+        match result {
+            Err(_) => {}
+            Ok(resp) => assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::FOUND,
+                "must not follow non-http redirect"
+            ),
+        }
+        let _ = bad_srv.await;
+
+        Ok(())
     }
 }
