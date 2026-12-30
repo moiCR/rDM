@@ -6,6 +6,9 @@ pub enum EngineError {
     #[error("Network request failed: {0}")]
     Network(#[from] reqwest::Error),
 
+    #[error("Connection timed out waiting for data")]
+    StreamTimeout,
+
     #[error("Disk I/O error: {0}")]
     Io(#[from] std::io::Error),
 

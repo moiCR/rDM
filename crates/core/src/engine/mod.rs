@@ -109,6 +109,10 @@ pub(super) fn build_http_client(
 
     let mut builder = reqwest::Client::builder()
         .tcp_nodelay(true)
+        .tcp_keepalive(Some(std::time::Duration::from_secs(15)))
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(25))
+        .pool_idle_timeout(Some(std::time::Duration::from_secs(30)))
         .pool_max_idle_per_host(32)
         .default_headers(headers)
         .user_agent(&engine_config.user_agent);

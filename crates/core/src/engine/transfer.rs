@@ -1,7 +1,7 @@
 use std::{
     path::Path,
     sync::{Arc, atomic::Ordering},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use futures_util::StreamExt;
@@ -13,6 +13,9 @@ use crate::{
     error::EngineError,
     task::{DownloadSegment, SegmentStatus, Task},
 };
+
+const REQUEST_HEADERS_TIMEOUT: Duration = Duration::from_secs(30);
+const CHUNK_STALL_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub(super) fn apply_custom_headers(
     mut request: reqwest::RequestBuilder,
@@ -61,6 +64,32 @@ pub(super) fn stream_request(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn download_to_path(
+    request: reqwest::RequestBuilder,
+    disk_manager: &Arc<DiskManager>,
+    config: &Arc<ConfigManager>,
+    task: &Arc<Task>,
+    target_path: &Path,
+    segment: &Arc<DownloadSegment>,
+    cancellation_token: &CancellationToken,
+    active_segment_count: usize,
+) -> Result<(), EngineError> {
+    download_to_path_with_timeouts(
+        request,
+        disk_manager,
+        config,
+        task,
+        target_path,
+        segment,
+        cancellation_token,
+        active_segment_count,
+        REQUEST_HEADERS_TIMEOUT,
+        CHUNK_STALL_TIMEOUT,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn download_to_path_with_timeouts(
     mut request: reqwest::RequestBuilder,
     disk_manager: &Arc<DiskManager>,
     config: &Arc<ConfigManager>,
@@ -69,6 +98,8 @@ pub(super) async fn download_to_path(
     segment: &Arc<DownloadSegment>,
     cancellation_token: &CancellationToken,
     active_segment_count: usize,
+    headers_timeout: Duration,
+    chunk_timeout: Duration,
 ) -> Result<(), EngineError> {
     segment.set_status(SegmentStatus::Downloading);
 
@@ -90,7 +121,15 @@ pub(super) async fn download_to_path(
         request = request.header(reqwest::header::RANGE, format!("bytes={current_offset}-"));
     }
 
-    let response = request.send().await?;
+    let response = tokio::select! {
+        biased;
+        _ = cancellation_token.cancelled() => return Ok(()),
+        result = tokio::time::timeout(headers_timeout, request.send()) => match result {
+            Ok(Ok(res)) => res,
+            Ok(Err(err)) => return Err(err.into()),
+            Err(_) => return Err(EngineError::StreamTimeout),
+        }
+    };
     let status = response.status();
 
     if !status.is_success() && status != reqwest::StatusCode::PARTIAL_CONTENT {
@@ -105,16 +144,36 @@ pub(super) async fn download_to_path(
     let mut rate_window_start = Instant::now();
     let mut rate_window_bytes: u64 = 0;
 
-    while let Some(chunk_result) = stream.next().await {
-        if cancellation_token.is_cancelled() {
-            return Ok(());
-        }
+    loop {
+        let next_chunk = tokio::select! {
+            biased;
+            _ = cancellation_token.cancelled() => {
+                let _ = disk_manager.flush(&mut file).await;
+                return Ok(());
+            }
+            result = tokio::time::timeout(chunk_timeout, stream.next()) => match result {
+                Ok(item) => item,
+                Err(_) => {
+                    let _ = disk_manager.flush(&mut file).await;
+                    return Err(EngineError::StreamTimeout);
+                }
+            }
+        };
+        let Some(chunk_result) = next_chunk else {
+            break;
+        };
 
         if segment.end_byte > 0 && current_offset > segment.end_byte {
             break;
         }
 
-        let chunk = chunk_result?;
+        let chunk = match chunk_result {
+            Ok(chunk) => chunk,
+            Err(err) => {
+                let _ = disk_manager.flush(&mut file).await;
+                return Err(err.into());
+            }
+        };
         let write_slice = if segment.end_byte > 0 {
             let remaining = (segment.end_byte + 1).saturating_sub(current_offset) as usize;
             let take_len = chunk.len().min(remaining);
@@ -235,4 +294,220 @@ pub(super) fn extract_file_name_from_url(url_str: &str) -> String {
         return decode_and_sanitize_filename(file_name);
     }
     "download.bin".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use rdm_config::EngineConfig;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use uuid::Uuid;
+
+    use super::*;
+
+    fn parse_range_start(request: &str) -> Option<usize> {
+        for line in request.lines() {
+            let lower = line.to_ascii_lowercase();
+            if let Some(rest) = lower.strip_prefix("range: bytes=") {
+                let start = rest.split('-').next()?.trim();
+                return start.parse::<usize>().ok();
+            }
+        }
+        None
+    }
+
+    #[tokio::test]
+    async fn stalled_stream_times_out_flushes_and_resumes_cleanly()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let payload = b"0123456789abcdef".to_vec();
+        let split_at = 8usize;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let connection_count = Arc::new(AtomicUsize::new(0));
+        let conn_ref = Arc::clone(&connection_count);
+        let payload_ref = payload.clone();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let conn_index = conn_ref.fetch_add(1, Ordering::SeqCst);
+                let data = payload_ref.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let Ok(read) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    let req = String::from_utf8_lossy(&buf[..read]);
+                    let start = parse_range_start(&req).unwrap_or(0);
+                    let total = data.len();
+                    if conn_index == 0 {
+                        let partial = &data[start..split_at];
+                        let header = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nConnection: close\r\n\r\n",
+                            total - start,
+                            start,
+                            total - 1,
+                            total
+                        );
+                        let _ = socket.write_all(header.as_bytes()).await;
+                        let _ = socket.write_all(partial).await;
+                        let _ = socket.flush().await;
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                    } else {
+                        let remaining = &data[start..];
+                        let header = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nConnection: close\r\n\r\n",
+                            remaining.len(),
+                            start,
+                            total - 1,
+                            total
+                        );
+                        let _ = socket.write_all(header.as_bytes()).await;
+                        let _ = socket.write_all(remaining).await;
+                        let _ = socket.flush().await;
+                    }
+                });
+            }
+        });
+
+        let temp_dir = std::env::temp_dir().join(format!("rdm_stall_test_{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(&temp_dir).await?;
+        let target = temp_dir.join("file.bin");
+        let cfg = EngineConfig::new(
+            1,
+            temp_dir.clone(),
+            temp_dir.join("state"),
+            "rDM-test".to_string(),
+        );
+        let config_mgr = Arc::new(ConfigManager::from_config(cfg));
+        let disk_mgr = Arc::new(DiskManager::new());
+        let url = format!("http://{addr}/file.bin");
+        let task = Arc::new(Task::new(
+            Uuid::new_v4(),
+            url.clone(),
+            target.clone(),
+            payload.len() as u64,
+            1,
+            None,
+        ));
+        let segment = Arc::new(DownloadSegment::new(0, 0, payload.len() as u64 - 1));
+        let client = reqwest::Client::new();
+        let token = CancellationToken::new();
+
+        let first = download_to_path_with_timeouts(
+            client.get(&url),
+            &disk_mgr,
+            &config_mgr,
+            &task,
+            &target,
+            &segment,
+            &token,
+            1,
+            Duration::from_secs(5),
+            Duration::from_millis(200),
+        )
+        .await;
+        assert!(matches!(first, Err(EngineError::StreamTimeout)));
+        assert_eq!(
+            segment.downloaded_bytes.load(Ordering::Relaxed),
+            split_at as u64
+        );
+
+        let second = download_to_path_with_timeouts(
+            client.get(&url),
+            &disk_mgr,
+            &config_mgr,
+            &task,
+            &target,
+            &segment,
+            &token,
+            1,
+            Duration::from_secs(5),
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(second.is_ok());
+        assert_eq!(segment.status(), SegmentStatus::Completed);
+        assert_eq!(tokio::fs::read(&target).await?, payload);
+
+        server.abort();
+        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stalled_stream_exits_promptly_on_cancellation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+
+        let server = tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 4096];
+            let Ok(_) = socket.read(&mut buf).await else {
+                return;
+            };
+            let header = "HTTP/1.1 206 Partial Content\r\nContent-Length: 100\r\nContent-Range: bytes 0-99/100\r\nConnection: close\r\n\r\nabcd";
+            let _ = socket.write_all(header.as_bytes()).await;
+            let _ = socket.flush().await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        });
+
+        let temp_dir = std::env::temp_dir().join(format!("rdm_cancel_stall_{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(&temp_dir).await?;
+        let target = temp_dir.join("file.bin");
+        let cfg = EngineConfig::new(
+            1,
+            temp_dir.clone(),
+            temp_dir.join("state"),
+            "rDM-test".to_string(),
+        );
+        let config_mgr = Arc::new(ConfigManager::from_config(cfg));
+        let disk_mgr = Arc::new(DiskManager::new());
+        let url = format!("http://{addr}/file.bin");
+        let task = Arc::new(Task::new(
+            Uuid::new_v4(),
+            url.clone(),
+            target.clone(),
+            100,
+            1,
+            None,
+        ));
+        let segment = Arc::new(DownloadSegment::new(0, 0, 99));
+        let client = reqwest::Client::new();
+        let token = CancellationToken::new();
+        let cancel_trigger = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            cancel_trigger.cancel();
+        });
+
+        let started = Instant::now();
+        let result = download_to_path_with_timeouts(
+            client.get(&url),
+            &disk_mgr,
+            &config_mgr,
+            &task,
+            &target,
+            &segment,
+            &token,
+            1,
+            Duration::from_secs(5),
+            Duration::from_secs(10),
+        )
+        .await;
+        assert!(result.is_ok());
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(segment.downloaded_bytes.load(Ordering::Relaxed), 4);
+
+        server.abort();
+        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+        Ok(())
+    }
 }
