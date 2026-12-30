@@ -1,26 +1,23 @@
 ---
 import { changelogUrl, currentVersion, privacyUrl, releasePage, repository } from '../data/downloads';
 
-const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const year = new Date().getFullYear();
 ---
 
-<footer class="page-width pt-8 pb-12">
-  <div class="rdm-card flex flex-wrap items-center justify-between gap-4 px-6 py-5">
-    <div class="flex items-center gap-3">
-      <img
-        src={`${base}/images/app-icon.png`}
-        alt="rDM icon"
-        width="28"
-        height="28"
-        class="size-7 rounded-lg object-contain"
-      />
-      <div class="text-xs">
-        <span class="font-semibold text-primary-text">Rust Download Manager</span>
-        <span class="ml-2 text-muted" data-release-version>{currentVersion}</span>
+<footer class="mt-16 border-t border-border bg-surface">
+  <div class="page-width flex flex-col justify-between gap-6 py-10 sm:flex-row sm:items-end">
+    <div class="space-y-2">
+      <div class="flex items-baseline gap-2.5">
+        <span class="font-script text-2xl leading-none font-semibold text-primary-text">rDM</span>
+        <span class="text-xs font-medium text-body">Rust Download Manager</span>
+        <span class="text-xs text-muted" data-release-version>{currentVersion}</span>
       </div>
+      <p class="text-xs text-muted">
+        © {year} <a class="text-body transition-colors hover:text-primary-text" href="https://github.com/moiCR" target="_blank" rel="noopener noreferrer">moiCR</a>. All rights reserved.
+      </p>
     </div>
 
-    <div class="flex flex-wrap items-center gap-4 text-xs text-muted">
+    <div class="flex flex-wrap items-center gap-5 text-xs text-muted">
       <a class="transition-colors hover:text-primary-text" href={repository} target="_blank" rel="noopener noreferrer">GitHub ↗</a>
       <a class="transition-colors hover:text-primary-text" href={releasePage} target="_blank" rel="noopener noreferrer">Releases ↗</a>
       <a class="transition-colors hover:text-primary-text" href={changelogUrl} target="_blank" rel="noopener noreferrer">Changelog ↗</a>
