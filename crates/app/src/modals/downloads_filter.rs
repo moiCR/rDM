@@ -1,8 +1,9 @@
 use gpui::*;
+use rdm_core::task::TaskStatus;
 
 use crate::{
     components::{
-        Button, CircleActionButton, Select, SelectOption, TextButton,
+        CircleActionButton, Select, SelectOption, TextButton,
         morph_component::{Morph, MorphHandle, MorphPlacement, MorphSurface},
     },
     filters::{DownloadSortOrder, DownloadStatusFilter, DownloadsFilterState, downloads_filter},
@@ -17,8 +18,12 @@ struct DownloadsFilterPopover {
     status_select: Entity<Select>,
     category_select: Entity<Select>,
     sort_select: Entity<Select>,
+    pause_all_button: Entity<CircleActionButton>,
+    resume_all_button: Entity<CircleActionButton>,
+    clear_completed_button: Entity<CircleActionButton>,
     close_button: Entity<CircleActionButton>,
     reset_button: Entity<TextButton>,
+    _tasks_sub: Subscription,
 }
 
 impl DownloadsFilterPopover {
@@ -130,14 +135,57 @@ impl DownloadsFilterPopover {
             })
         });
 
+        let tasks_model = cx.tasks_model().clone();
+        let _tasks_sub = cx.observe(&tasks_model, |_, _, cx| cx.notify());
+
+        let pause_model = tasks_model.clone();
+        let pause_tooltip = cx.lang().get("filter.pause_all");
+        let pause_all_button = cx.new(|_| {
+            CircleActionButton::new("filter-pause-all", "icons/pause.svg")
+                .subtle()
+                .compact(30.0, 14.0)
+                .tooltip(pause_tooltip)
+                .on_click(move |_, cx| {
+                    pause_model.update(cx, |m, cx| m.pause_all_tasks(cx));
+                })
+        });
+
+        let resume_model = tasks_model.clone();
+        let resume_tooltip = cx.lang().get("filter.resume_all");
+        let resume_all_button = cx.new(|_| {
+            CircleActionButton::new("filter-resume-all", "icons/resume.svg")
+                .subtle()
+                .compact(30.0, 14.0)
+                .tooltip(resume_tooltip)
+                .on_click(move |_, cx| {
+                    resume_model.update(cx, |m, cx| m.resume_all_tasks(cx));
+                })
+        });
+
+        let clear_model = tasks_model;
+        let clear_tooltip = cx.lang().get("filter.clear_completed");
+        let clear_completed_button = cx.new(|_| {
+            CircleActionButton::new("filter-clear-completed", "icons/eraser.svg")
+                .subtle()
+                .compact(30.0, 14.0)
+                .tooltip(clear_tooltip)
+                .on_click(move |_, cx| {
+                    clear_model.update(cx, |m, cx| m.clear_completed_tasks(cx));
+                })
+        });
+
         Self {
             morph,
             filter_entity,
             status_select,
             category_select,
             sort_select,
+            pause_all_button,
+            resume_all_button,
+            clear_completed_button,
             close_button,
             reset_button,
+            _tasks_sub,
         }
     }
 
@@ -155,9 +203,32 @@ impl Render for DownloadsFilterPopover {
         let text_color = theme.color();
         let muted = theme.color_muted();
         let border = theme.border();
-        let tasks_pause = cx.tasks_model().clone();
-        let tasks_resume = cx.tasks_model().clone();
-        let tasks_clear = cx.tasks_model().clone();
+        let (has_active_tasks, has_paused_tasks, has_completed_tasks) = {
+            let tasks = cx.tasks_model().read(cx).tasks();
+            let active = tasks.iter().any(|task| {
+                matches!(
+                    task.status,
+                    TaskStatus::Downloading | TaskStatus::Connecting | TaskStatus::Pending
+                )
+            });
+            let paused = tasks.iter().any(|task| task.status == TaskStatus::Paused);
+            let completed = tasks
+                .iter()
+                .any(|task| task.status == TaskStatus::Completed);
+            (active, paused, completed)
+        };
+        let pause_tooltip = cx.lang().get("filter.pause_all");
+        let resume_tooltip = cx.lang().get("filter.resume_all");
+        let clear_tooltip = cx.lang().get("filter.clear_completed");
+        self.pause_all_button.update(cx, |b, _| {
+            b.sync("icons/pause.svg", pause_tooltip, !has_active_tasks)
+        });
+        self.resume_all_button.update(cx, |b, _| {
+            b.sync("icons/resume.svg", resume_tooltip, !has_paused_tasks)
+        });
+        self.clear_completed_button.update(cx, |b, _| {
+            b.sync("icons/eraser.svg", clear_tooltip, !has_completed_tasks)
+        });
         let has_active = self.filter_entity.read(cx).is_active();
 
         div()
@@ -190,8 +261,9 @@ impl Render for DownloadsFilterPopover {
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_1p5()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
                     .child(
                         div()
                             .text_size(px(11.0))
@@ -202,35 +274,11 @@ impl Render for DownloadsFilterPopover {
                     .child(
                         div()
                             .flex()
-                            .flex_wrap()
-                            .gap_1p5()
-                            .child(
-                                Button::new("filter-pause-all")
-                                    .label(cx.lang().get("filter.pause_all"))
-                                    .rounded(px(20.0))
-                                    .h(px(28.0))
-                                    .on_click(move |_, _, cx| {
-                                        tasks_pause.update(cx, |m, cx| m.pause_all_tasks(cx));
-                                    }),
-                            )
-                            .child(
-                                Button::new("filter-resume-all")
-                                    .label(cx.lang().get("filter.resume_all"))
-                                    .rounded(px(20.0))
-                                    .h(px(28.0))
-                                    .on_click(move |_, _, cx| {
-                                        tasks_resume.update(cx, |m, cx| m.resume_all_tasks(cx));
-                                    }),
-                            )
-                            .child(
-                                Button::new("filter-clear-completed")
-                                    .label(cx.lang().get("filter.clear_completed"))
-                                    .rounded(px(20.0))
-                                    .h(px(28.0))
-                                    .on_click(move |_, _, cx| {
-                                        tasks_clear.update(cx, |m, cx| m.clear_completed_tasks(cx));
-                                    }),
-                            ),
+                            .items_center()
+                            .gap_1()
+                            .child(self.pause_all_button.clone())
+                            .child(self.resume_all_button.clone())
+                            .child(self.clear_completed_button.clone()),
                     ),
             )
             .child(
