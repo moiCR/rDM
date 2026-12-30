@@ -3,6 +3,7 @@
 pub mod app_icon;
 pub mod assets;
 pub mod components;
+pub mod filters;
 pub mod lang;
 pub mod layout;
 pub mod modals;

@@ -177,12 +177,15 @@ mod tests {
             include_str!("../modals/command_palette.rs"),
             include_str!("../modals/delete_download.rs"),
             include_str!("../modals/download_inspector.rs"),
+            include_str!("../modals/downloads_filter.rs"),
             include_str!("../modals/new_download.rs"),
             include_str!("../modals/new_download/widgets.rs"),
             include_str!("../modals/notification_detail.rs"),
             include_str!("../modals/settings.rs"),
             include_str!("../layout/sidebar_item.rs"),
             include_str!("../layout/titlebar.rs"),
+            include_str!("../pages/layout.rs"),
+            include_str!("../filters.rs"),
             include_str!("../components/select.rs"),
             include_str!("../components/input_select.rs"),
             include_str!("../components/input_select/popover.rs"),
@@ -210,6 +213,9 @@ mod tests {
                 "inspector",
                 "notifications",
                 "ytdlp",
+                "filter",
+                "categories",
+                "scheduler",
             ] {
                 let needle = format!("\"{prefix}.");
                 let mut remaining = source;

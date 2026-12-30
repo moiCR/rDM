@@ -13,6 +13,7 @@ use crate::{
         morph_component::{Morph, MorphHandle, MorphPlacement, MorphSurface},
         toaster::{NotifyType, ToasterExt},
     },
+    filters::{downloads_filter, reset_downloads_filter},
     lang::ActiveLang,
     modals::{
         NewDownloadModal, delete_download::delete_download_morph,
@@ -105,6 +106,7 @@ fn format_remaining(task: &TaskSnapshot, cx: &App) -> SharedString {
 pub struct DownloadsPage {
     card_morphs: HashMap<Uuid, (Entity<Morph>, Entity<Morph>)>,
     _tasks_sub: Subscription,
+    _filter_sub: Option<Subscription>,
 }
 
 impl DownloadsPage {
@@ -194,9 +196,11 @@ impl Page for DownloadsPage {
             this.sync_card_morphs(&model, cx);
             cx.notify();
         });
+        let _filter_sub = downloads_filter(cx).map(|filter| cx.observe(&filter, |_, _, cx| cx.notify()));
         let mut page = Self {
             card_morphs: HashMap::new(),
             _tasks_sub,
+            _filter_sub,
         };
         page.sync_card_morphs(&tasks_model, cx);
         page
@@ -209,9 +213,12 @@ impl Page for DownloadsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = ViewPalette::from_theme(cx);
         let tasks_model = cx.tasks_model().clone();
-        let card_entries: Vec<Entity<Morph>> = tasks_model
-            .read(cx)
-            .tasks()
+        let all_tasks = tasks_model.read(cx).tasks();
+        let has_any_tasks = !all_tasks.is_empty();
+        let filtered = downloads_filter(cx)
+            .map(|entity| entity.read(cx).apply(all_tasks))
+            .unwrap_or_else(|| all_tasks.to_vec());
+        let card_entries: Vec<Entity<Morph>> = filtered
             .iter()
             .filter_map(|task| self.card_morphs.get(&task.id).map(|(m, _)| m.clone()))
             .collect();
@@ -241,7 +248,7 @@ impl Page for DownloadsPage {
                     )
             })
         });
-        let empty = Self::render_empty(palette, is_empty, cx);
+        let empty = Self::render_empty(palette, is_empty, has_any_tasks, cx);
 
         div()
             .flex()
@@ -348,6 +355,14 @@ impl DownloadsPage {
             } else {
                 (cx.lang().get(status_label), status_color)
             };
+        let category_label = task.category_id.as_deref().and_then(|cat_id| {
+            cx.core()
+                .config()
+                .config()
+                .categories
+                .find(cat_id)
+                .map(|cat| cat.name.clone())
+        });
         let url_str = task.url.clone();
         let url_for_copy = task.url.clone();
         let conversion_error = match &task.status {
@@ -448,6 +463,27 @@ impl DownloadsPage {
                             })
                             .child(url_str),
                     )
+                    .children(category_label.map(|label| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_full()
+                            .bg(palette.background)
+                            .border_1()
+                            .border_color(palette.border)
+                            .text_size(px(10.0))
+                            .text_color(palette.text_muted)
+                            .child(
+                                svg()
+                                    .path("icons/tag.svg")
+                                    .size(px(10.0))
+                                    .text_color(palette.text_muted),
+                            )
+                            .child(label)
+                    }))
                     .child(
                         div()
                             .w_full()
@@ -570,7 +606,12 @@ impl DownloadsPage {
             )
     }
 
-    fn render_empty(palette: ViewPalette, interactive: bool, cx: &App) -> Div {
+    fn render_empty(
+        palette: ViewPalette,
+        interactive: bool,
+        filtered_out: bool,
+        cx: &App,
+    ) -> Div {
         div()
             .absolute()
             .inset_0()
@@ -582,7 +623,11 @@ impl DownloadsPage {
                 div()
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(cx.lang().get("downloads.empty")),
+                    .child(cx.lang().get(if filtered_out {
+                        "filter.empty_title"
+                    } else {
+                        "downloads.empty"
+                    })),
             )
             .child(
                 div()
@@ -596,11 +641,19 @@ impl DownloadsPage {
                         action
                             .cursor_pointer()
                             .hover(move |style| style.text_color(palette.text_color).underline())
-                            .on_click(|_, window, cx| {
-                                NewDownloadModal::open(None, window, cx);
+                            .on_click(move |_, window, cx| {
+                                if filtered_out {
+                                    reset_downloads_filter(cx);
+                                } else {
+                                    NewDownloadModal::open(None, window, cx);
+                                }
                             })
                     })
-                    .child(cx.lang().get("downloads.empty_hint")),
+                    .child(cx.lang().get(if filtered_out {
+                        "filter.reset"
+                    } else {
+                        "downloads.empty_hint"
+                    })),
             )
     }
 

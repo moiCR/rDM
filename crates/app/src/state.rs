@@ -7,8 +7,9 @@ use std::{
 
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate};
 use gpui::{App, AsyncApp, Context, Entity, Global, WeakEntity};
+use rdm_config::QueueCompletionAction;
 use rdm_core::{
-    Core, Engine,
+    Core, Engine, SchedulerEvent,
     task::{ExpectedChecksum, SegmentStatus, Task, TaskStatus},
     updater::{PendingUpdate, ReleaseInfo, UpdateInstallOutcome, UpdatePhase, UpdateProgress},
 };
@@ -64,6 +65,7 @@ pub struct DownloadRequest {
     pub directory: Option<PathBuf>,
     pub connections: Option<usize>,
     pub referer: Option<String>,
+    pub category_id: Option<String>,
     pub post_process: Option<rdm_core::task::PostProcessAction>,
     pub retry_task: Option<Uuid>,
     pub network_options: rdm_core::engine::TaskOptions,
@@ -115,8 +117,28 @@ pub struct TaskSnapshot {
     pub max_speed_bytes_per_sec: u64,
     pub checksum: Option<ExpectedChecksum>,
     pub referer: Option<String>,
+    pub created_at: u64,
     pub completed_at: Option<u64>,
+    pub category_id: Option<String>,
     pub segments: Vec<SegmentSnapshot>,
+}
+
+impl TaskSnapshot {
+    pub fn sort_timestamp_ms(&self) -> u64 {
+        if self.created_at > 0 {
+            self.created_at
+        } else {
+            self.completed_at
+                .map_or(0, |secs| secs.saturating_mul(1000))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingPowerAction {
+    pub action: QueueCompletionAction,
+    pub deadline: Instant,
+    pub generation: u64,
 }
 
 pub struct TasksModel {
@@ -132,6 +154,9 @@ pub struct TasksModel {
     ffmpeg_status: rdm_core::engine::FfmpegStatus,
     ytdlp_status: rdm_core::engine::YtDlpStatus,
     active_update_progress: Option<Arc<UpdateProgress>>,
+    scheduler_active: bool,
+    pending_power_action: Option<PendingPowerAction>,
+    power_action_gen: u64,
 }
 
 pub(crate) const HISTORY_WEEKS: usize = 53;
@@ -205,7 +230,43 @@ impl TasksModel {
             ffmpeg_status: rdm_core::engine::FfmpegStatus::Idle,
             ytdlp_status: rdm_core::engine::YtDlpStatus::Idle,
             active_update_progress: None,
+            scheduler_active: core.is_scheduler_active(),
+            pending_power_action: None,
+            power_action_gen: 0,
         };
+
+        let mut scheduler_rx = core.subscribe_scheduler();
+        cx.spawn(async move |entity: WeakEntity<Self>, cx: &mut AsyncApp| {
+            loop {
+                match scheduler_rx.recv().await {
+                    Ok(SchedulerEvent::WindowChanged { active }) => {
+                        if entity
+                            .update(cx, |this, cx| {
+                                if this.scheduler_active != active {
+                                    this.scheduler_active = active;
+                                    cx.notify();
+                                    cx.refresh_windows();
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(SchedulerEvent::QueueCompleted(action)) => {
+                        if entity
+                            .update(cx, |this, cx| this.handle_queue_completed(action, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        })
+        .detach();
 
         if auto_check {
             cx.spawn(async move |entity: WeakEntity<Self>, cx: &mut AsyncApp| {
@@ -756,10 +817,18 @@ impl TasksModel {
                 max_speed_bytes_per_sec: task.max_speed_bytes_per_sec(),
                 checksum: task.checksum.clone(),
                 referer: task.referer(),
+                created_at: task.created_at,
                 completed_at,
+                category_id: task.category_id(),
                 segments,
             });
         }
+
+        new_snapshots.sort_by(|a, b| {
+            b.sort_timestamp_ms()
+                .cmp(&a.sort_timestamp_ms())
+                .then_with(|| b.id.cmp(&a.id))
+        });
 
         let mut events = Vec::new();
         let mut next_statuses = HashMap::with_capacity(new_snapshots.len());
@@ -854,6 +923,7 @@ impl TasksModel {
                                         output_path: request.output_path,
                                         connections: request.connections,
                                         referer: request.referer,
+                                        category_id: request.category_id,
                                         post_process: request.post_process,
                                         ..request.network_options
                                     },
@@ -970,6 +1040,260 @@ impl TasksModel {
             });
         })
         .detach();
+    }
+
+    pub fn refresh_task_url(
+        &self,
+        task_id: Uuid,
+        new_url: String,
+        auto_resume: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Result<(), String>> {
+        let core = Arc::clone(&self.core);
+        let runtime = Arc::clone(&self.runtime);
+        cx.spawn(async move |entity: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let outcome = runtime
+                .spawn(async move {
+                    let result = core
+                        .engine()
+                        .refresh_task_url(task_id, &new_url, None)
+                        .await;
+                    if result.is_ok() && auto_resume {
+                        let _ = core.engine().resume_task(task_id).await;
+                    }
+                    (result, core.engine().all_tasks().await)
+                })
+                .await;
+            match outcome {
+                Ok((result, all)) => {
+                    let _ = entity.update(cx, |this, cx| {
+                        this.refresh_snapshots(all, false);
+                        cx.notify();
+                        cx.refresh_windows();
+                    });
+                    result.map_err(|error| error.to_string())
+                }
+                Err(error) => Err(error.to_string()),
+            }
+        })
+    }
+
+    pub fn set_task_category(
+        &self,
+        task_id: Uuid,
+        category_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let core = Arc::clone(&self.core);
+        let runtime = Arc::clone(&self.runtime);
+        cx.spawn(async move |entity: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let core_task = Arc::clone(&core);
+            let all = runtime
+                .spawn(async move {
+                    let _ = core_task
+                        .engine()
+                        .set_task_category(task_id, category_id)
+                        .await;
+                    core_task.engine().all_tasks().await
+                })
+                .await
+                .unwrap_or_default();
+
+            let _ = entity.update(cx, |this, cx| {
+                this.refresh_snapshots(all, false);
+                cx.notify();
+                cx.refresh_windows();
+            });
+        })
+        .detach();
+    }
+
+    pub fn pause_all_tasks(&self, cx: &mut Context<Self>) {
+        let core = Arc::clone(&self.core);
+        let runtime = Arc::clone(&self.runtime);
+        cx.spawn(async move |entity: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let core_task = Arc::clone(&core);
+            let all = runtime
+                .spawn(async move {
+                    let _ = core_task.engine().pause_all_tasks().await;
+                    core_task.engine().all_tasks().await
+                })
+                .await
+                .unwrap_or_default();
+
+            let _ = entity.update(cx, |this, cx| {
+                this.refresh_snapshots(all, false);
+                cx.notify();
+                cx.refresh_windows();
+            });
+        })
+        .detach();
+    }
+
+    pub fn resume_all_tasks(&self, cx: &mut Context<Self>) {
+        let core = Arc::clone(&self.core);
+        let runtime = Arc::clone(&self.runtime);
+        cx.spawn(async move |entity: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let core_task = Arc::clone(&core);
+            let all = runtime
+                .spawn(async move {
+                    let _ = core_task.engine().resume_all_tasks().await;
+                    core_task.engine().all_tasks().await
+                })
+                .await
+                .unwrap_or_default();
+
+            let _ = entity.update(cx, |this, cx| {
+                this.refresh_snapshots(all, false);
+                cx.notify();
+                cx.refresh_windows();
+            });
+        })
+        .detach();
+    }
+
+    pub fn clear_completed_tasks(&self, cx: &mut Context<Self>) {
+        let core = Arc::clone(&self.core);
+        let runtime = Arc::clone(&self.runtime);
+        cx.spawn(async move |entity: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let core_task = Arc::clone(&core);
+            let all = runtime
+                .spawn(async move {
+                    let _ = core_task.engine().clear_completed_tasks().await;
+                    core_task.engine().all_tasks().await
+                })
+                .await
+                .unwrap_or_default();
+
+            let _ = entity.update(cx, |this, cx| {
+                this.refresh_snapshots(all, false);
+                cx.notify();
+                cx.refresh_windows();
+            });
+        })
+        .detach();
+    }
+
+    pub fn scheduler_active(&self) -> bool {
+        self.scheduler_active
+    }
+
+    pub fn pending_power_action(&self) -> Option<&PendingPowerAction> {
+        self.pending_power_action.as_ref()
+    }
+
+    pub fn cancel_pending_power_action(&mut self, cx: &mut Context<Self>) {
+        if self.pending_power_action.take().is_some() {
+            self.power_action_gen = self.power_action_gen.wrapping_add(1);
+            cx.notify();
+            cx.refresh_windows();
+        }
+    }
+
+    fn handle_queue_completed(&mut self, action: QueueCompletionAction, cx: &mut Context<Self>) {
+        match action {
+            QueueCompletionAction::None => {}
+            QueueCompletionAction::Notify => {
+                let title = cx.lang().get("scheduler.queue_done_title");
+                let desc = cx.lang().get("scheduler.queue_done_desc");
+                cx.toast(NotifyType::Success, title, desc).send();
+            }
+            QueueCompletionAction::QuitApp
+            | QueueCompletionAction::Sleep
+            | QueueCompletionAction::Shutdown => {
+                let generation = self.power_action_gen.wrapping_add(1);
+                self.power_action_gen = generation;
+                let deadline = Instant::now() + Duration::from_secs(30);
+                self.pending_power_action = Some(PendingPowerAction {
+                    action,
+                    deadline,
+                    generation,
+                });
+                let _ = self.core.config().update_config(|cfg| {
+                    cfg.scheduler.on_complete = QueueCompletionAction::None;
+                });
+                self.core.notify_scheduler_config_changed();
+                cx.notify();
+                cx.refresh_windows();
+
+                cx.spawn(async move |entity: WeakEntity<Self>, cx: &mut AsyncApp| {
+                    loop {
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        let mut execute = false;
+                        let updated = entity.update(cx, |this, cx| {
+                            let Some(pending) = &this.pending_power_action else {
+                                return false;
+                            };
+                            if pending.generation != generation {
+                                return false;
+                            }
+                            if Instant::now() >= pending.deadline {
+                                execute = true;
+                                this.pending_power_action = None;
+                            }
+                            cx.notify();
+                            cx.refresh_windows();
+                            true
+                        });
+                        if !matches!(updated, Ok(true)) {
+                            break;
+                        }
+                        if execute {
+                            let _ = entity.update(cx, |_, cx| {
+                                execute_power_action(action, cx);
+                            });
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+        }
+    }
+}
+
+fn execute_power_action(action: QueueCompletionAction, cx: &mut App) {
+    match action {
+        QueueCompletionAction::None | QueueCompletionAction::Notify => {}
+        QueueCompletionAction::QuitApp => cx.quit(),
+        QueueCompletionAction::Sleep => {
+            #[cfg(windows)]
+            {
+                let _ = std::process::Command::new("rundll32")
+                    .args(["powrprof.dll,SetSuspendState", "0,1,0"])
+                    .spawn();
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let _ = std::process::Command::new("systemctl")
+                    .arg("suspend")
+                    .spawn();
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let _ = std::process::Command::new("pmset").arg("sleepnow").spawn();
+            }
+        }
+        QueueCompletionAction::Shutdown => {
+            #[cfg(windows)]
+            {
+                let _ = std::process::Command::new("shutdown")
+                    .args(["/s", "/t", "0"])
+                    .spawn();
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let _ = std::process::Command::new("systemctl")
+                    .arg("poweroff")
+                    .spawn();
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let _ = std::process::Command::new("osascript")
+                    .args(["-e", "tell app \"System Events\" to shut down"])
+                    .spawn();
+            }
+        }
     }
 }
 

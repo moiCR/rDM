@@ -428,6 +428,7 @@ impl DownloadForm {
             directory: Some(self.directory.clone()),
             connections: Some(connections),
             referer: self.referer.clone(),
+            category_id: None,
             post_process: self.post_process.clone(),
             retry_task: self.created_task,
             network_options,

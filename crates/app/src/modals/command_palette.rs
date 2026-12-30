@@ -1,10 +1,16 @@
+use std::time::Duration;
+
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_pages::router;
 use uuid::Uuid;
 
 use crate::{
-    components::Input,
+    components::{
+        CircleActionButton, FocusTransition, Input,
+        morph_component::{LAYER_MODAL, Morph, MorphHandle, MorphPlacement, MorphSurface},
+        transition::{InteractionTransition, InteractiveState, lerp_hsla},
+    },
     lang::ActiveLang,
     layout::toggle_sidebar,
     modals::{DownloadInspectorModal, NewDownloadModal, SettingsModal, SettingsTab},
@@ -14,7 +20,7 @@ use crate::{
 
 #[derive(Default)]
 pub struct CommandPaletteState {
-    form: Option<Entity<CommandPaletteForm>>,
+    morph: Option<WeakEntity<Morph>>,
 }
 
 impl Global for CommandPaletteState {}
@@ -68,68 +74,205 @@ fn score_match(query: &str, title: &str, subtitle: Option<&str>, keywords: &str)
     None
 }
 
-struct CommandPaletteForm {
-    open: bool,
+struct SearchTrigger {
+    interaction: InteractionTransition,
+    open_handle: Option<MorphHandle>,
+}
+
+impl SearchTrigger {
+    fn new() -> Self {
+        Self {
+            interaction: InteractionTransition::default(),
+            open_handle: None,
+        }
+    }
+
+    fn reset_interaction(&mut self, cx: &mut Context<Self>) {
+        if self.interaction.reset() {
+            cx.notify();
+        }
+    }
+
+    fn visual_for(state: InteractiveState, cx: &App) -> (Hsla, Hsla) {
+        let theme = cx.theme();
+        match state {
+            InteractiveState::Idle => (Hsla::from(theme.surface()), Hsla::from(theme.border())),
+            InteractiveState::Hovered => (
+                Hsla::from(theme.bg_hover()),
+                Hsla::from(theme.border_focus()).opacity(0.65),
+            ),
+            InteractiveState::Pressed => (
+                Hsla::from(theme.bg_active()),
+                Hsla::from(theme.border_focus()),
+            ),
+        }
+    }
+}
+
+impl Render for SearchTrigger {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (prev, curr) = self.interaction.states();
+        let (from_bg, from_border) = Self::visual_for(prev, cx);
+        let (to_bg, to_border) = Self::visual_for(curr, cx);
+        let generation = self.interaction.generation();
+        let muted = cx.theme().color_muted();
+        let background = cx.theme().background();
+        let border = cx.theme().border();
+        let shortcut = if cfg!(target_os = "macos") {
+            "⌘K"
+        } else {
+            "Ctrl+K"
+        };
+        let label = cx.lang().get("search.trigger");
+
+        let pill = div()
+            .w(px(260.0))
+            .h(px(30.0))
+            .px_3()
+            .rounded_full()
+            .border_1()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                svg()
+                    .path("icons/search.svg")
+                    .size_3p5()
+                    .flex_shrink_0()
+                    .text_color(muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(px(6.0))
+                    .bg(background)
+                    .border_1()
+                    .border_color(border)
+                    .text_size(px(10.0))
+                    .text_color(muted)
+                    .child(shortcut),
+            );
+
+        let visual = if generation == 0 {
+            pill.bg(to_bg).border_color(to_border).into_any_element()
+        } else {
+            pill.with_animation(
+                ElementId::Name(format!("search-trigger-anim-{generation}").into()),
+                Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                move |el, delta| {
+                    el.bg(lerp_hsla(from_bg, to_bg, delta))
+                        .border_color(lerp_hsla(from_border, to_border, delta))
+                },
+            )
+            .into_any_element()
+        };
+
+        let open_handle = self.open_handle.clone();
+        div()
+            .id("global-search-trigger")
+            .cursor_pointer()
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if this.interaction.set_hovered(*hovered) {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.interaction.set_pressed(true) {
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.interaction.set_pressed(false) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.interaction.set_pressed(false) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_click(move |_, window, cx| {
+                if let Some(handle) = &open_handle {
+                    handle.open(window, cx);
+                }
+                cx.stop_propagation();
+            })
+            .child(visual)
+    }
+}
+
+struct CommandPalettePopover {
+    morph: MorphHandle,
     query: Entity<InputState>,
+    focus: FocusTransition,
+    clear_btn: Entity<CircleActionButton>,
     selected: usize,
-    last_open_height: Pixels,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
-impl CommandPaletteForm {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let placeholder = cx.lang().get("search.trigger");
+impl CommandPalettePopover {
+    fn new(morph: MorphHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let placeholder = cx.lang().get("search.placeholder");
         let query = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        query.read(cx).focus_handle(cx).focus(window, cx);
+
+        let clear_input = query.clone();
+        let clear_weak = cx.weak_entity();
+        let clear_btn = cx.new(|_| {
+            CircleActionButton::new("command-palette-clear", "icons/x.svg")
+                .ghost()
+                .compact(22.0, 12.0)
+                .on_click(move |window, cx| {
+                    clear_input.update(cx, |state, cx| {
+                        state.set_value("", window, cx);
+                        state.focus_handle(cx).focus(window, cx);
+                    });
+                    let _ = clear_weak.update(cx, |this, cx| {
+                        this.selected = 0;
+                        cx.notify();
+                    });
+                })
+        });
+
         let sub = cx.subscribe(&query, |this, _, event: &InputEvent, cx| match event {
-            InputEvent::Focus => {
-                if !this.open {
-                    this.open = true;
-                    this.selected = 0;
-                    cx.notify();
-                }
-            }
             InputEvent::Change => {
-                this.open = true;
                 this.selected = 0;
                 cx.notify();
             }
+            InputEvent::Focus | InputEvent::Blur => cx.notify(),
             _ => {}
         });
+
         Self {
-            open: false,
+            morph,
             query,
+            focus: FocusTransition::default(),
+            clear_btn,
             selected: 0,
-            last_open_height: px(320.0),
             scroll: ScrollHandle::new(),
             _subscriptions: vec![sub],
         }
-    }
-
-    fn open_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open = true;
-        self.selected = 0;
-        let placeholder = cx.lang().get("search.placeholder");
-        self.query.update(cx, |input, cx| {
-            input.set_placeholder(placeholder, window, cx);
-            input.focus(window, cx);
-        });
-        cx.notify();
-    }
-
-    fn close_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.open {
-            return;
-        }
-        self.open = false;
-        self.selected = 0;
-        let placeholder = cx.lang().get("search.trigger");
-        self.query.update(cx, |input, cx| {
-            input.set_value(String::new(), window, cx);
-            input.set_placeholder(placeholder, window, cx);
-        });
-        window.blur(cx);
-        cx.notify();
     }
 
     fn entries(&self, cx: &App) -> Vec<PaletteEntry> {
@@ -287,7 +430,7 @@ impl CommandPaletteForm {
     }
 
     fn execute(&mut self, action: PaletteAction, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_bar(window, cx);
+        self.morph.close(cx);
         match action {
             PaletteAction::Navigate(path) => {
                 if let Some(manager) = router(window, cx) {
@@ -329,14 +472,9 @@ impl CommandPaletteForm {
     }
 }
 
-impl Render for CommandPaletteForm {
+impl Render for CommandPalettePopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_open = self.open;
-        let entries = if is_open {
-            self.entries(cx)
-        } else {
-            Vec::new()
-        };
+        let entries = self.entries(cx);
         let count = entries.len();
         if count > 0 && self.selected >= count {
             self.selected = count - 1;
@@ -346,326 +484,248 @@ impl Render for CommandPaletteForm {
             .get(selected_index)
             .map(|entry| entry.action.clone());
 
+        let is_focused = self.query.read(cx).focus_handle(cx).is_focused(window);
+        self.focus.sync(is_focused);
+
         let theme = cx.theme();
-        let background = theme.background();
-        let surface = theme.surface();
-        let surface_hover = theme.surface_hover();
-        let border = theme.border();
-        let text_color = theme.text_color();
-        let text_muted = theme.text_muted();
+        let muted = theme.color_muted();
+        let text_color = theme.color();
+        let surface_hover = theme.bg_hover();
         let accent = theme.accent();
-
-        let viewport = window.viewport_size();
-        let rest_w = px(280.0);
-        let rest_h = px(30.0);
-        let rest_x = ((viewport.width - rest_w) / 2.0).max(px(16.0));
-        let top_y = px(9.0);
-
-        let target_w = px(460.0).min((viewport.width - px(48.0)).max(px(300.0)));
-        let target_x = ((viewport.width - target_w) / 2.0).max(px(16.0));
-        let target_h = if is_open {
-            let estimated_rows = if count == 0 {
-                px(68.0)
-            } else {
-                px((count.min(6) as f32) * 52.0 + 12.0)
-            };
-            let h = (px(42.0) + estimated_rows).min((viewport.height - px(48.0)).min(px(390.0)));
-            self.last_open_height = h;
-            h
+        let idle_border = Hsla::from(theme.border()).opacity(0.75);
+        let focus_border = Hsla::from(theme.border_focus());
+        let (from_border, to_border) = if is_focused {
+            (idle_border, focus_border)
         } else {
-            self.last_open_height
+            (focus_border, idle_border)
         };
-
-        let spring = SpringAnimation::new(SpringConfig::new(320.0, 36.0, 1.0))
-            .to(is_open)
-            .from(false);
-
-        let query_input = Input::new(&self.query)
-            .id("command-palette-input")
-            .appearance(false)
-            .text_size(if is_open { px(14.0) } else { px(12.0) })
-            .text_color(text_color)
-            .w_full();
-
+        let (border_w, pad_x, pad_y) = if is_focused {
+            (px(2.0), px(9.0), px(6.0))
+        } else {
+            (px(1.0), px(10.0), px(7.0))
+        };
+        let has_text = !self.query.read(cx).value().is_empty();
+        let width = (window.viewport_size().width - px(48.0)).clamp(px(300.0), px(460.0));
         let no_results_label = cx.lang().get("search.no_results");
-        let scroll = self.scroll.clone();
-
-        let key_handler = cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-            if !this.open {
-                return;
-            }
-            match event.keystroke.key.as_str() {
-                "escape" => {
-                    this.close_bar(window, cx);
-                    cx.stop_propagation();
-                }
-                "down" if count > 0 => {
-                    this.selected = (this.selected + 1) % count;
-                    cx.notify();
-                    cx.stop_propagation();
-                }
-                "up" if count > 0 => {
-                    this.selected = (this.selected + count - 1) % count;
-                    cx.notify();
-                    cx.stop_propagation();
-                }
-                "enter" => {
-                    if let Some(action) = selected_action.clone() {
-                        this.execute(action, window, cx);
-                        cx.stop_propagation();
-                    }
-                }
-                _ => {}
-            }
-        });
-
-        let open_on_click = cx.listener(|this, _, window, cx| {
-            if !this.open {
-                this.open_bar(window, cx);
-            }
-            cx.stop_propagation();
-        });
-
-        let close_on_backdrop = cx.listener(|this, _, window, cx| {
-            this.close_bar(window, cx);
-        });
-
         let entity = cx.entity().clone();
 
-        div()
-            .id("global-search-layer")
-            .absolute()
-            .inset_0()
-            .size_full()
-            .when(is_open, |layer| {
-                layer.child(
-                    div()
-                        .id("global-search-backdrop")
-                        .occlude()
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .on_mouse_down(MouseButton::Left, close_on_backdrop),
-                )
-            })
+        let search_box = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px(pad_x)
+            .py(pad_y)
+            .rounded(px(14.0))
+            .bg(theme.bg_alt())
+            .border(border_w)
             .child(
+                svg()
+                    .path("icons/search.svg")
+                    .size(px(14.0))
+                    .flex_shrink_0()
+                    .text_color(muted),
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.query)
+                        .id("command-palette-input")
+                        .appearance(false)
+                        .h(px(20.0))
+                        .px_0()
+                        .py_0()
+                        .text_size(px(13.0))
+                        .text_color(text_color)
+                        .w_full(),
+                ),
+            )
+            .children(has_text.then(|| self.clear_btn.clone()));
+
+        let search_el = if self.focus.generation() == 0 {
+            search_box.border_color(to_border).into_any_element()
+        } else {
+            search_box
+                .with_animation(
+                    ElementId::Name(
+                        format!("command-palette-focus-{}", self.focus.generation()).into(),
+                    ),
+                    Animation::new(Duration::from_millis(200)),
+                    move |el, delta| el.border_color(lerp_hsla(from_border, to_border, delta)),
+                )
+                .into_any_element()
+        };
+
+        div()
+            .id("command-palette-popover")
+            .w(width)
+            .p(px(10.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "escape" => {
+                        this.morph.close(cx);
+                        cx.stop_propagation();
+                    }
+                    "down" if count > 0 => {
+                        this.selected = (this.selected + 1) % count;
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    "up" if count > 0 => {
+                        this.selected = (this.selected + count - 1) % count;
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    "enter" => {
+                        if let Some(action) = selected_action.clone() {
+                            this.execute(action, window, cx);
+                            cx.stop_propagation();
+                        }
+                    }
+                    _ => {}
+                }
+            }))
+            .child(search_el)
+            .child(if entries.is_empty() {
                 div()
-                    .id("global-search-container")
-                    .occlude()
-                    .absolute()
-                    .top(top_y)
-                    .rounded(px(16.0))
-                    .bg(surface)
-                    .border_1()
-                    .border_color(border)
-                    .overflow_hidden()
+                    .py_6()
+                    .flex()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(no_results_label)
+                    .into_any_element()
+            } else {
+                div()
+                    .id("command-palette-results")
+                    .track_scroll(&self.scroll)
+                    .max_h(px(320.0))
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_click(open_on_click)
-                    .on_key_down(key_handler)
-                    .with_spring("global-search-morph", spring, move |card, phase| {
-                        let alpha = phase.interpolate_clamped(0.0, 1.0);
-                        let left = phase.interpolate_clamped(rest_x, target_x);
-                        let width = phase.interpolate_clamped(rest_w, target_w);
-                        let height = phase.interpolate_clamped(rest_h, target_h);
-                        let header_h = phase.interpolate_clamped(rest_h, px(42.0));
-                        let shortcut_alpha = (1.0 - alpha * 4.0).clamp(0.0, 1.0);
-                        let list_alpha = ((alpha - 0.15) / 0.85).clamp(0.0, 1.0);
-
-                        card.left(left)
-                            .w(width)
-                            .h(height)
-                            .when(alpha > 0.05, |el| el.shadow_xl())
+                    .gap_0p5()
+                    .children(entries.into_iter().enumerate().map(|(index, entry)| {
+                        let is_selected = index == selected_index;
+                        let action = entry.action.clone();
+                        let form_entity = entity.clone();
+                        div()
+                            .id(ElementId::Name(entry.id))
+                            .w_full()
+                            .px_2p5()
+                            .py_2()
+                            .rounded(px(12.0))
+                            .cursor_pointer()
+                            .when(is_selected, |row| row.bg(surface_hover))
+                            .hover(move |style| style.bg(surface_hover))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .on_click(move |_, window, cx| {
+                                form_entity.update(cx, |this, cx| {
+                                    this.execute(action.clone(), window, cx);
+                                });
+                            })
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_2()
-                                    .px_3()
-                                    .h(header_h)
-                                    .flex_shrink_0()
+                                    .gap_2p5()
+                                    .min_w_0()
                                     .child(
                                         svg()
-                                            .path("icons/search.svg")
-                                            .size_3p5()
+                                            .path(entry.icon)
+                                            .size_4()
                                             .flex_shrink_0()
-                                            .text_color(text_muted),
+                                            .text_color(if is_selected { accent } else { muted }),
                                     )
-                                    .child(div().flex_1().min_w_0().child(query_input))
-                                    .when(shortcut_alpha > 0.01, |row| {
-                                        row.child(
-                                            div()
-                                                .opacity(shortcut_alpha)
-                                                .px_1p5()
-                                                .py_0p5()
-                                                .rounded(px(6.0))
-                                                .bg(background)
-                                                .border_1()
-                                                .border_color(border)
-                                                .text_size(px(10.0))
-                                                .text_color(text_muted)
-                                                .child("Ctrl+K"),
-                                        )
-                                    }),
-                            )
-                            .when(alpha > 0.02, |card| {
-                                card.child(
-                                    div()
-                                        .id("command-palette-results")
-                                        .track_scroll(&scroll)
-                                        .flex_1()
-                                        .min_h_0()
-                                        .overflow_y_scroll()
-                                        .px_2()
-                                        .pb_2()
-                                        .opacity(list_alpha)
-                                        .flex()
-                                        .flex_col()
-                                        .gap_0p5()
-                                        .when(entries.is_empty(), |list| {
-                                            list.child(
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .min_w_0()
+                                            .child(
                                                 div()
-                                                    .py_6()
-                                                    .flex()
-                                                    .justify_center()
-                                                    .text_xs()
-                                                    .text_color(text_muted)
-                                                    .child(no_results_label),
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(text_color)
+                                                    .truncate()
+                                                    .child(entry.title),
                                             )
-                                        })
-                                        .children(entries.into_iter().enumerate().map(
-                                            |(index, entry)| {
-                                                let is_selected = index == selected_index;
-                                                let action = entry.action.clone();
-                                                let form_entity = entity.clone();
-                                                div()
-                                                    .id(ElementId::Name(entry.id.clone()))
-                                                    .w_full()
-                                                    .px_2p5()
-                                                    .py_2()
-                                                    .rounded(px(10.0))
-                                                    .cursor_pointer()
-                                                    .when(is_selected, |row| row.bg(surface_hover))
-                                                    .hover(move |style| style.bg(surface_hover))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .gap_3()
-                                                    .on_click(move |_, window, cx| {
-                                                        form_entity.update(cx, |this, cx| {
-                                                            this.execute(
-                                                                action.clone(),
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        });
-                                                    })
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .items_center()
-                                                            .gap_2p5()
-                                                            .min_w_0()
-                                                            .child(
-                                                                svg()
-                                                                    .path(entry.icon)
-                                                                    .size_4()
-                                                                    .flex_shrink_0()
-                                                                    .text_color(if is_selected {
-                                                                        accent
-                                                                    } else {
-                                                                        text_muted
-                                                                    }),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .flex()
-                                                                    .flex_col()
-                                                                    .min_w_0()
-                                                                    .child(
-                                                                        div()
-                                                                            .text_sm()
-                                                                            .font_weight(
-                                                                                FontWeight::MEDIUM,
-                                                                            )
-                                                                            .text_color(text_color)
-                                                                            .truncate()
-                                                                            .child(entry.title),
-                                                                    )
-                                                                    .when_some(
-                                                                        entry.subtitle,
-                                                                        |col, sub| {
-                                                                            col.child(
-                                                                                div()
-                                                                                    .text_xs()
-                                                                                    .text_color(
-                                                                                        text_muted,
-                                                                                    )
-                                                                                    .truncate()
-                                                                                    .child(sub),
-                                                                            )
-                                                                        },
-                                                                    ),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex_shrink_0()
-                                                            .text_xs()
-                                                            .text_color(text_muted)
-                                                            .child(entry.category),
-                                                    )
-                                            },
-                                        )),
-                                )
-                            })
-                    }),
-            )
+                                            .when_some(entry.subtitle, |col, sub| {
+                                                col.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(muted)
+                                                        .truncate()
+                                                        .child(sub),
+                                                )
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(entry.category),
+                            )
+                    }))
+                    .into_any_element()
+            })
     }
 }
 
-#[derive(IntoElement)]
 pub struct CommandPaletteModal;
 
 impl CommandPaletteModal {
-    pub fn new() -> Self {
-        Self
-    }
+    pub fn create_morph(cx: &mut App) -> Entity<Morph> {
+        let morph = cx.new(|cx| {
+            let open_handle = MorphHandle::from_weak(cx.weak_entity());
+            let trigger = cx.new(|_| SearchTrigger::new());
+            trigger.update(cx, |t, _| t.open_handle = Some(open_handle));
+            let trigger_from = trigger.clone();
+            let trigger_reset = trigger;
 
-    fn ensure_form(window: &mut Window, cx: &mut App) -> Entity<CommandPaletteForm> {
-        if let Some(form) = cx
-            .try_global::<CommandPaletteState>()
-            .and_then(|state| state.form.clone())
-        {
-            return form;
-        }
-        let form = cx.new(|cx| CommandPaletteForm::new(window, cx));
-        cx.set_global(CommandPaletteState {
-            form: Some(form.clone()),
+            Morph::new("command-palette-morph")
+                .from(move |_, _, _| trigger_from.clone().into_any_element())
+                .from_surface(|cx| {
+                    MorphSurface::pill(cx.theme().surface(), cx.theme().border(), 30.0)
+                })
+                .on_reset(move |cx| {
+                    trigger_reset.update(cx, |t, cx| t.reset_interaction(cx));
+                })
+                .to(|handle, window, cx| {
+                    cx.new(|cx| CommandPalettePopover::new(handle, window, cx))
+                        .into()
+                })
+                .to_surface(MorphSurface::select_menu)
+                .placement(MorphPlacement::Popover {
+                    anchor: Anchor::TopCenter,
+                    offset: point(px(0.0), px(-4.0)),
+                })
+                .backdrop_opacity(0.18)
+                .priority(LAYER_MODAL)
         });
-        form
+        cx.set_global(CommandPaletteState {
+            morph: Some(morph.downgrade()),
+        });
+        morph
     }
 
     pub fn open(window: &mut Window, cx: &mut App) {
-        let form = Self::ensure_form(window, cx);
-        form.update(cx, |this, cx| this.open_bar(window, cx));
-        window.refresh();
-    }
-}
-
-impl Default for CommandPaletteModal {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl RenderOnce for CommandPaletteModal {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let form = Self::ensure_form(window, cx);
-        div().absolute().inset_0().size_full().child(form)
+        let Some(morph) = cx
+            .try_global::<CommandPaletteState>()
+            .and_then(|state| state.morph.as_ref())
+            .and_then(WeakEntity::upgrade)
+        else {
+            return;
+        };
+        morph.update(cx, |m, cx| m.open(window, cx));
     }
 }
 

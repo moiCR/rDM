@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use gpui::{prelude::FluentBuilder as _, *};
+use gpui_pages::{PageManager, router};
 
 use crate::{
     components::{
@@ -8,9 +9,12 @@ use crate::{
         morph_component::Morph,
         transition::{InteractionTransition, InteractiveState, lerp_hsla},
     },
+    filters::downloads_filter,
     lang::ActiveLang,
     layout::toggle_sidebar,
-    modals::{NewDownloadModal, SettingsModal, SettingsTab},
+    modals::{
+        CommandPaletteModal, DownloadsFilterModal, NewDownloadModal, SettingsModal, SettingsTab,
+    },
     state::{CoreContext, UpdaterStatus},
     theme::ActiveTheme,
 };
@@ -24,14 +28,22 @@ const ANIM_DURATION: Duration = Duration::from_millis(140);
 pub struct TitleBar {
     show_sidebar_toggle: bool,
     new_download_morph: Entity<Morph>,
+    search_morph: Entity<Morph>,
+    filter_morph: Entity<Morph>,
     min_button: Entity<WindowControlButton>,
     max_button: Entity<WindowControlButton>,
     close_button: Entity<WindowControlButton>,
+    _router_sub: Option<Subscription>,
+    _filter_sub: Option<Subscription>,
 }
 
 impl TitleBar {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let new_download_morph = NewDownloadModal::create_morph(cx);
+        let search_morph = CommandPaletteModal::create_morph(cx);
+        let filter_morph = DownloadsFilterModal::create_morph(cx);
+        let _filter_sub =
+            downloads_filter(cx).map(|filter| cx.observe(&filter, |_, _, cx| cx.notify()));
         let min_button = cx.new(|_| {
             WindowControlButton::new(
                 "window-min",
@@ -71,14 +83,83 @@ impl TitleBar {
         Self {
             show_sidebar_toggle: true,
             new_download_morph,
+            search_morph,
+            filter_morph,
             min_button,
             max_button,
             close_button,
+            _router_sub: None,
+            _filter_sub,
         }
+    }
+
+    pub fn bind_router(&mut self, manager: &Entity<PageManager>, cx: &mut Context<Self>) {
+        self._router_sub = Some(cx.observe(manager, |_, _, cx| cx.notify()));
     }
 
     pub(crate) fn set_show_sidebar_toggle(&mut self, show: bool) {
         self.show_sidebar_toggle = show;
+    }
+
+    fn drag_region(
+        id: &'static str,
+        is_linux: bool,
+        show_window_controls: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .window_control_area(WindowControlArea::Drag)
+            .when(!is_linux, |element| {
+                element.on_mouse_down(MouseButton::Left, |event, window, _cx| {
+                    if event.click_count == 2 {
+                        window.titlebar_double_click();
+                    }
+                })
+            })
+            .when(is_linux && show_window_controls, |element| {
+                let should_move = window.use_keyed_state(id, cx, |_, _| false);
+                element
+                    .on_mouse_down_out(
+                        window.listener_for(&should_move, |should_move, _, _, _| {
+                            *should_move = false
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        window.listener_for(
+                            &should_move,
+                            |should_move, event: &MouseDownEvent, window, _| {
+                                *should_move = event.click_count == 1;
+                                if event.click_count == 2 {
+                                    window.zoom_window();
+                                }
+                            },
+                        ),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        window.listener_for(&should_move, |should_move, _, _, _| {
+                            *should_move = false;
+                        }),
+                    )
+                    .on_mouse_move(window.listener_for(
+                        &should_move,
+                        |should_move, event: &MouseMoveEvent, window, _| {
+                            if *should_move {
+                                *should_move = false;
+                                if event.pressed_button == Some(MouseButton::Left) {
+                                    window.start_window_move();
+                                }
+                            }
+                        },
+                    ))
+            })
+            .flex()
+            .items_center()
+            .flex_1()
+            .h_full()
     }
 }
 
@@ -142,6 +223,24 @@ impl Render for TitleBar {
             px(16.0)
         };
 
+        let on_downloads_page = router(window, cx)
+            .is_some_and(|manager| manager.read(cx).current_path() == "/downloads");
+
+        let left_drag = Self::drag_region(
+            "titlebar-drag-left",
+            is_linux,
+            show_window_controls,
+            window,
+            cx,
+        );
+        let right_drag = Self::drag_region(
+            "titlebar-drag-right",
+            is_linux,
+            show_window_controls,
+            window,
+            cx,
+        );
+
         div()
             .flex()
             .items_center()
@@ -171,60 +270,19 @@ impl Render for TitleBar {
                     }))
                     .child(self.new_download_morph.clone()),
             )
+            .child(left_drag)
             .child(
                 div()
-                    .id("titlebar-drag")
-                    .window_control_area(WindowControlArea::Drag)
-                    .when(!is_linux, |element| {
-                        element.on_mouse_down(MouseButton::Left, |event, window, _cx| {
-                            if event.click_count == 2 {
-                                window.titlebar_double_click();
-                            }
-                        })
-                    })
-                    .when(is_linux && show_window_controls, |element| {
-                        let should_move = window.use_state(cx, |_, _| false);
-                        element
-                            .on_mouse_down_out(
-                                window.listener_for(&should_move, |should_move, _, _, _| {
-                                    *should_move = false
-                                }),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                window.listener_for(
-                                    &should_move,
-                                    |should_move, event: &MouseDownEvent, window, _| {
-                                        *should_move = event.click_count == 1;
-                                        if event.click_count == 2 {
-                                            window.zoom_window();
-                                        }
-                                    },
-                                ),
-                            )
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                window.listener_for(&should_move, |should_move, _, _, _| {
-                                    *should_move = false;
-                                }),
-                            )
-                            .on_mouse_move(window.listener_for(
-                                &should_move,
-                                |should_move, event: &MouseMoveEvent, window, _| {
-                                    if *should_move {
-                                        *should_move = false;
-                                        if event.pressed_button == Some(MouseButton::Left) {
-                                            window.start_window_move();
-                                        }
-                                    }
-                                },
-                            ))
-                    })
                     .flex()
                     .items_center()
-                    .flex_1()
-                    .h_full(),
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(self.search_morph.clone())
+                    .when(on_downloads_page, |row| {
+                        row.child(self.filter_morph.clone())
+                    }),
             )
+            .child(right_drag)
             .children(update_badge.map(|(label, is_downloading)| {
                 div()
                     .id("btn-titlebar-update-badge")
