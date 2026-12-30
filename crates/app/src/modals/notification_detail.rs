@@ -34,7 +34,6 @@ struct DetailPalette {
     text_color: Rgba,
     text_muted: Rgba,
     accent: Rgba,
-    completed: Rgba,
     error: Rgba,
 }
 
@@ -92,7 +91,6 @@ impl NotificationDetailView {
 
     fn render_header(
         title: SharedString,
-        status_color: Option<Rgba>,
         palette: DetailPalette,
         morph: MorphHandle,
         cx: &App,
@@ -106,22 +104,12 @@ impl NotificationDetailView {
             .pl_1()
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.text_color)
+                    .truncate()
                     .min_w_0()
-                    .children(
-                        status_color
-                            .map(|color| div().size(px(8.0)).flex_none().rounded_full().bg(color)),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.text_color)
-                            .truncate()
-                            .child(title),
-                    ),
+                    .child(title),
             )
             .child(
                 IconButton::new("btn-close-notification-detail", "icons/x.svg")
@@ -181,7 +169,6 @@ impl Render for NotificationDetailView {
             text_color: theme.text_color(),
             text_muted: theme.text_muted(),
             accent: theme.accent(),
-            completed: theme.completed(),
             error: theme.error(),
         };
         let viewport = window.viewport_size();
@@ -196,7 +183,7 @@ impl Render for NotificationDetailView {
         let width = (viewport.width - px(48.0)).clamp(px(300.0), modal_w);
         let max_height = (viewport.height - px(48.0)).clamp(px(140.0), modal_h);
 
-        let (title, status_color, body, footer) = if let Some(item) = notification {
+        let (title, body, footer) = if let Some(item) = notification {
             let notif_id = item.id;
             let timestamp = format_timestamp(item.created_at);
             let tasks_model = cx.tasks_model().clone();
@@ -337,7 +324,7 @@ impl Render for NotificationDetailView {
                         )
                         .into_any_element();
 
-                    (title, Some(palette.accent), Some(body_el), Some(footer_el))
+                    (title, Some(body_el), Some(footer_el))
                 }
                 NotificationKind::DownloadFailed {
                     task_id,
@@ -530,7 +517,7 @@ impl Render for NotificationDetailView {
                         ))
                         .into_any_element();
 
-                    (title, Some(palette.error), Some(body_el), Some(footer_el))
+                    (title, Some(body_el), Some(footer_el))
                 }
                 NotificationKind::DownloadCompleted {
                     file_name,
@@ -627,12 +614,7 @@ impl Render for NotificationDetailView {
                         ))
                         .into_any_element();
 
-                    (
-                        title,
-                        Some(palette.completed),
-                        Some(body_el),
-                        Some(footer_el),
-                    )
+                    (title, Some(body_el), Some(footer_el))
                 }
                 NotificationKind::DownloadStarted { file_name, .. } => {
                     let title = cx.lang().get("notifications.download_started");
@@ -678,11 +660,11 @@ impl Render for NotificationDetailView {
                         ))
                         .into_any_element();
 
-                    (title, Some(palette.accent), Some(body_el), Some(footer_el))
+                    (title, Some(body_el), Some(footer_el))
                 }
             }
         } else {
-            (cx.lang().get("notifications.title"), None, None, None)
+            (cx.lang().get("notifications.title"), None, None)
         };
 
         let mut container = div()
@@ -705,13 +687,7 @@ impl Render for NotificationDetailView {
         }
 
         container
-            .child(Self::render_header(
-                title,
-                status_color,
-                palette,
-                self.morph.clone(),
-                cx,
-            ))
+            .child(Self::render_header(title, palette, self.morph.clone(), cx))
             .children(body)
             .children(footer)
     }

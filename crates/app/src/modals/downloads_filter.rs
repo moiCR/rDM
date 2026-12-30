@@ -320,24 +320,7 @@ impl DownloadsFilterModal {
             let btn_reset = btn;
 
             Morph::new("downloads-filter-morph")
-                .from(move |_, _, cx| {
-                    let is_active =
-                        downloads_filter(cx).is_some_and(|entity| entity.read(cx).is_active());
-                    let accent = cx.theme().accent();
-                    div()
-                        .relative()
-                        .child(btn_from.clone())
-                        .children(is_active.then(|| {
-                            div()
-                                .absolute()
-                                .top(px(2.0))
-                                .right(px(2.0))
-                                .size(px(7.0))
-                                .rounded_full()
-                                .bg(accent)
-                        }))
-                        .into_any_element()
-                })
+                .from(move |_, _, _| btn_from.clone().into_any_element())
                 .from_surface(|cx| MorphSurface::circle(cx.theme().bg_alt(), 30.0))
                 .on_reset(move |cx| {
                     btn_reset.update(cx, |b, cx| b.reset_interaction(cx));

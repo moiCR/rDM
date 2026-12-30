@@ -276,7 +276,6 @@ impl DownloadInspectorView {
 
     fn render_header(
         title: SharedString,
-        status_color: Option<Rgba>,
         palette: InspectorPalette,
         morph: MorphHandle,
         cx: &App,
@@ -290,22 +289,12 @@ impl DownloadInspectorView {
             .pl_1()
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.text_color)
+                    .truncate()
                     .min_w_0()
-                    .children(
-                        status_color
-                            .map(|color| div().size(px(8.0)).flex_none().rounded_full().bg(color)),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.text_color)
-                            .truncate()
-                            .child(title),
-                    ),
+                    .child(title),
             )
             .child(
                 IconButton::new("btn-close-download-inspector", "icons/x.svg")
@@ -373,7 +362,7 @@ impl Render for DownloadInspectorView {
         }
         .min((viewport.height - px(48.0)).max(px(180.0)));
 
-        let (title, status_color, body, footer) = if let Some(task) = task {
+        let (title, body, footer) = if let Some(task) = task {
             let task_id = task.id;
             let file_name = task.file_name.clone();
             let percent = task_progress_percent(&task);
@@ -927,12 +916,11 @@ impl Render for DownloadInspectorView {
 
             (
                 SharedString::from(truncate_file_name(&display_name, 36)),
-                Some(status_color),
                 Some(body_el),
                 Some(footer_el),
             )
         } else {
-            (cx.lang().get("inspector.title"), None, None, None)
+            (cx.lang().get("inspector.title"), None, None)
         };
 
         div()
@@ -948,13 +936,7 @@ impl Render for DownloadInspectorView {
             .gap_2()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(Self::render_header(
-                title,
-                status_color,
-                palette,
-                self.morph.clone(),
-                cx,
-            ))
+            .child(Self::render_header(title, palette, self.morph.clone(), cx))
             .children(body)
             .children(footer)
     }

@@ -52,9 +52,6 @@ impl NotificationsPage {
                                 theme.border(),
                                 theme.text_color(),
                                 theme.text_muted(),
-                                theme.accent(),
-                                theme.completed(),
-                                theme.downloading(),
                                 theme.error(),
                                 cx,
                             )
@@ -270,39 +267,48 @@ impl NotificationsPage {
         border: Rgba,
         text_color: Rgba,
         text_muted: Rgba,
-        accent: Rgba,
-        completed: Rgba,
-        downloading: Rgba,
         error_color: Rgba,
         cx: &App,
     ) -> impl IntoElement {
         let notif_id = item.id;
         let notif_key = notif_id.as_u64_pair().0;
 
-        let (badge_color, title, subtitle) = match &item.kind {
+        let (is_error, title, subtitle) = match &item.kind {
             NotificationKind::DownloadStarted { file_name, .. } => (
-                downloading,
+                false,
                 cx.lang().get("notifications.download_started"),
                 file_name.clone(),
             ),
             NotificationKind::DownloadCompleted { file_name, .. } => (
-                completed,
+                false,
                 cx.lang().get("notifications.download_completed"),
                 file_name.clone(),
             ),
             NotificationKind::DownloadFailed {
                 file_name, error, ..
             } => (
-                error_color,
+                true,
                 cx.lang().get("notifications.download_failed"),
                 format!("{file_name} — {error}"),
             ),
             NotificationKind::UpdateAvailable { info } => (
-                accent,
+                false,
                 cx.lang()
                     .get_with("titlebar.update_available", &[("version", &info.version)]),
                 cx.lang().get("notifications.view_changelog").to_string(),
             ),
+        };
+        let title_color = if item.read {
+            text_muted
+        } else if is_error {
+            error_color
+        } else {
+            text_color
+        };
+        let title_weight = if item.read {
+            FontWeight::MEDIUM
+        } else {
+            FontWeight::SEMIBOLD
         };
 
         let timestamp = DateTime::from_timestamp(item.created_at, 0)
@@ -328,29 +334,11 @@ impl NotificationsPage {
             })
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .min_w_0()
-                            .child(div().size_2().rounded_full().flex_shrink_0().bg(badge_color))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(text_color)
-                                    .truncate()
-                                    .child(title),
-                            ),
-                    )
-                    .when(!item.read, |row| {
-                        row.child(div().size_2().rounded_full().flex_shrink_0().bg(accent))
-                    }),
+                    .text_sm()
+                    .font_weight(title_weight)
+                    .text_color(title_color)
+                    .truncate()
+                    .child(title),
             )
             .child(
                 div()

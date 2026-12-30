@@ -176,16 +176,9 @@ impl HomePage {
                     .child(Self::value(cx.lang().get("dashboard.ready")))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(concat!("rDM ", env!("CARGO_PKG_VERSION"))),
-                            )
-                            .child(div().size_2().rounded_full().bg(theme.completed())),
+                            .text_xs()
+                            .text_color(muted)
+                            .child(concat!("rDM ", env!("CARGO_PKG_VERSION"))),
                     ),
             )
             .child(
@@ -223,22 +216,9 @@ impl HomePage {
                     .child(Self::value(format!("{}/s", format_bytes(summary.speed))))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .h(px(2.0))
-                                    .w(px(14.0))
-                                    .rounded_full()
-                                    .bg(theme.accent()),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(cx.lang().get("dashboard.current_speed")),
-                            ),
+                            .text_xs()
+                            .text_color(muted)
+                            .child(cx.lang().get("dashboard.current_speed")),
                     ),
             )
             .child(
