@@ -27,7 +27,7 @@ pub use input::{
 pub use input_select::{InputSelect, InputSelectMode};
 pub use morph_component::{
     LAYER_CONFIRM, LAYER_MODAL, LAYER_SELECT, Morph, MorphHandle, MorphHero, MorphHeroFrame,
-    MorphMotion, MorphPlacement, MorphSurface, MorphTransition, smoothstep,
+    MorphMotion, MorphPlacement, MorphSurface, MorphTransition, morph_origin, smoothstep,
 };
 pub use option_pill::OptionPill;
 pub use progress::{Progress, ProgressBar, ProgressCircle};

@@ -1,3 +1,5 @@
+use std::{cell::Cell, rc::Rc};
+
 use chrono::{DateTime, Local};
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_kit::base::{Scrollbar, ScrollbarMode};
@@ -6,7 +8,7 @@ use uuid::Uuid;
 use crate::{
     components::{
         Button, ButtonVariants, IconButton,
-        morph_component::MorphHandle,
+        morph_component::{MorphHandle, MorphSurface, morph_origin},
         toaster::{NotifyType, ToasterExt},
     },
     lang::ActiveLang,
@@ -561,6 +563,9 @@ impl Render for NotificationDetailView {
 
                     let file_to_open = output_path.clone();
                     let file_to_reveal = output_path.clone();
+                    let open_bounds = Rc::new(Cell::new(None));
+                    let open_bounds_click = Rc::clone(&open_bounds);
+                    let primary_fill = cx.theme().primary().fill;
                     let footer_el = div()
                         .flex()
                         .flex_none()
@@ -573,7 +578,8 @@ impl Render for NotificationDetailView {
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(
+                                .child(morph_origin(
+                                    open_bounds,
                                     Self::icon_action(
                                         "notif-open-file",
                                         "icons/external-link.svg",
@@ -583,14 +589,16 @@ impl Render for NotificationDetailView {
                                     .primary()
                                     .on_click(
                                         move |_, window, cx| {
-                                            OpenFileConfirmModal::open_or_confirm(
+                                            OpenFileConfirmModal::open_or_confirm_from(
                                                 &file_to_open,
+                                                open_bounds_click.get(),
+                                                Some(MorphSurface::circle(primary_fill, 34.0)),
                                                 window,
                                                 cx,
                                             );
                                         },
                                     ),
-                                )
+                                ))
                                 .child(
                                     Self::icon_action(
                                         "notif-open-folder",

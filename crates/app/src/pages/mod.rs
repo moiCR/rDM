@@ -1,5 +1,7 @@
 mod calendar;
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_pages::{Page, PageAnimation, PageOptions};
 use rdm_core::task::TaskStatus;
@@ -9,6 +11,7 @@ use crate::{
     components::{
         ButtonRounded, IconButton, ProgressBar,
         download_card::{download_card_surface, format_bytes, task_progress_percent},
+        morph_component::{MorphSurface, morph_origin},
     },
     lang::ActiveLang,
     modals::{SettingsModal, SettingsTab},
@@ -196,18 +199,38 @@ impl HomePage {
                                     .text_color(muted)
                                     .child(cx.lang().get("dashboard.global_speed")),
                             )
-                            .child(
-                                IconButton::new("dashboard-speed-settings", "icons/settings.svg")
+                            .child({
+                                let origin_bounds = Rc::new(Cell::new(None));
+                                let click_bounds = Rc::clone(&origin_bounds);
+                                let surface_hover = theme.surface_hover();
+                                morph_origin(
+                                    origin_bounds,
+                                    IconButton::new(
+                                        "dashboard-speed-settings",
+                                        "icons/settings.svg",
+                                    )
                                     .size(px(22.0))
                                     .icon_size(px(13.0))
                                     .rounded(ButtonRounded::Size(px(5.0)))
                                     .color(muted)
-                                    .hover_bg(theme.surface_hover())
+                                    .hover_bg(surface_hover)
                                     .tooltip(cx.lang().get("dashboard.adjust_limit"))
-                                    .on_click(|_, window, cx| {
-                                        SettingsModal::open(SettingsTab::default(), window, cx);
+                                    .on_click(move |_, window, cx| {
+                                        let surface = MorphSurface::card(
+                                            surface_hover,
+                                            transparent_black(),
+                                            5.0,
+                                        );
+                                        SettingsModal::open_from(
+                                            SettingsTab::default(),
+                                            click_bounds.get(),
+                                            Some(surface),
+                                            window,
+                                            cx,
+                                        );
                                     }),
-                            ),
+                                )
+                            }),
                     ),
             )
             .child(

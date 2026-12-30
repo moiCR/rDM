@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_kit::base::Button;
@@ -7,6 +7,7 @@ use gpui_pages::{PageManager, router};
 use crate::{
     components::{
         ActionTooltip,
+        morph_component::{MorphSurface, morph_origin},
         transition::{InteractionTransition, InteractiveState, lerp_f32, lerp_hsla},
     },
     lang::ActiveLang,
@@ -99,8 +100,10 @@ impl NavigationItem {
         color: Rgba,
         hover_color: Option<Rgba>,
         label: SharedString,
-    ) -> Button {
-        Button::new(self.key())
+    ) -> impl IntoElement {
+        let origin_bounds = Rc::new(Cell::new(None));
+        let click_bounds = Rc::clone(&origin_bounds);
+        let btn = Button::new(self.key())
             .group(self.key())
             .accessibility_label(label)
             .size(size)
@@ -111,7 +114,20 @@ impl NavigationItem {
                 let label = cx.lang().get(self.key());
                 cx.new(|_| ActionTooltip::new(label)).into()
             })
-            .on_click(move |_, window, cx| self.activate(window, cx))
+            .on_click(move |_, window, cx| {
+                if self == Self::Settings {
+                    let surface = MorphSurface::circle(cx.theme().surface_hover(), 36.0);
+                    SettingsModal::open_from(
+                        SettingsTab::default(),
+                        click_bounds.get(),
+                        Some(surface),
+                        window,
+                        cx,
+                    );
+                } else {
+                    self.activate(window, cx);
+                }
+            })
             .child(
                 svg()
                     .path(self.icon())
@@ -120,7 +136,8 @@ impl NavigationItem {
                     .when_some(hover_color, |icon, hover_color| {
                         icon.group_hover(self.key(), move |style| style.text_color(hover_color))
                     }),
-            )
+            );
+        morph_origin(origin_bounds, btn)
     }
 }
 
@@ -353,6 +370,8 @@ impl Render for SidebarItem {
         };
 
         let item = self.item;
+        let origin_bounds = Rc::new(Cell::new(None));
+        let click_bounds = Rc::clone(&origin_bounds);
         div()
             .id(self.item.key())
             .w_full()
@@ -387,8 +406,20 @@ impl Render for SidebarItem {
                 }),
             )
             .on_click(move |_, window, cx| {
-                item.activate(window, cx);
+                if item == NavigationItem::Settings {
+                    let surface =
+                        MorphSurface::card(cx.theme().bg_hover(), transparent_black(), 12.0);
+                    SettingsModal::open_from(
+                        SettingsTab::default(),
+                        click_bounds.get(),
+                        Some(surface),
+                        window,
+                        cx,
+                    );
+                } else {
+                    item.activate(window, cx);
+                }
             })
-            .child(visual_el)
+            .child(morph_origin(origin_bounds, visual_el))
     }
 }

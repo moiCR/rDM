@@ -26,6 +26,19 @@ pub fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     u * u * (3.0 - 2.0 * u)
 }
 
+pub fn morph_origin(
+    bounds_cell: Rc<Cell<Option<Bounds<Pixels>>>>,
+    child: impl IntoElement,
+) -> gpui::Div {
+    div()
+        .on_children_prepainted(move |bounds, _, _| {
+            if let Some(first) = bounds.first().copied() {
+                bounds_cell.set(Some(first));
+            }
+        })
+        .child(child)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MorphTransition {
     #[default]
@@ -351,6 +364,7 @@ pub struct Morph {
     frame_scheduled: bool,
     dismissible: bool,
     origin_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    dynamic_origin: Option<(Bounds<Pixels>, Option<MorphSurface>)>,
     progress_cell: Rc<Cell<f32>>,
     to_view: Option<AnyView>,
     on_close_finished: Option<CloseFinishedCallback>,
@@ -384,6 +398,7 @@ impl Morph {
             frame_scheduled: false,
             dismissible: true,
             origin_bounds: Rc::new(Cell::new(None)),
+            dynamic_origin: None,
             progress_cell: Rc::new(Cell::new(0.0)),
             to_view: None,
             on_close_finished: None,
@@ -486,6 +501,22 @@ impl Morph {
     }
 
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dynamic_origin = None;
+        self.open_inner(window, cx);
+    }
+
+    pub fn open_from(
+        &mut self,
+        origin: Option<Bounds<Pixels>>,
+        from_surface: Option<MorphSurface>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dynamic_origin = origin.map(|bounds| (bounds, from_surface));
+        self.open_inner(window, cx);
+    }
+
+    fn open_inner(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.phase {
             MorphPhase::Closed => {
                 let Some(builder) = self.to_builder.clone() else {
@@ -545,6 +576,7 @@ impl Morph {
             self.to_view = None;
             self.keystroke_sub = None;
             self.on_close_finished = None;
+            self.dynamic_origin = None;
             remove_morph_stack(cx.entity_id(), cx);
             cx.notify();
         }
@@ -622,6 +654,7 @@ impl Morph {
                     self.progress_cell.set(0.0);
                     self.to_view = None;
                     self.keystroke_sub = None;
+                    self.dynamic_origin = None;
                     remove_morph_stack(cx.entity_id(), cx);
                     let on_close_finished = self.on_close_finished.take();
                     let on_close = self.on_close.clone();
@@ -656,11 +689,18 @@ impl Morph {
     }
 
     fn compute_opacities(&self, clamped: f32) -> (f32, f32, f32) {
-        if self.phase == MorphPhase::ClosingFade || self.from_builder.is_none() {
+        if self.phase == MorphPhase::ClosingFade {
             return (0.0, clamped, 0.0);
         }
         if self.phase == MorphPhase::Open {
             return (0.0, 1.0, 0.0);
+        }
+        if self.from_builder.is_none() {
+            return if self.dynamic_origin.is_some() {
+                (0.0, smoothstep(0.35, 0.85, clamped), 0.0)
+            } else {
+                (0.0, clamped, 0.0)
+            };
         }
         match self.transition {
             MorphTransition::Direct => (0.0, 1.0, 0.0),
@@ -744,13 +784,18 @@ impl Render for Morph {
                 let is_settled_open = self.phase == MorphPhase::Open;
                 let (from_op, to_op, hero_op) = self.compute_opacities(clamped);
 
-                let origin = self.origin_bounds.get().unwrap_or_else(|| Bounds {
-                    origin: point(
-                        viewport.width * 0.5 - px(26.),
-                        viewport.height * 0.5 - px(26.),
-                    ),
-                    size: size(px(52.), px(52.)),
-                });
+                let has_dynamic_origin = self.dynamic_origin.is_some();
+                let origin = self
+                    .dynamic_origin
+                    .map(|(bounds, _)| bounds)
+                    .or_else(|| self.origin_bounds.get())
+                    .unwrap_or_else(|| Bounds {
+                        origin: point(
+                            viewport.width * 0.5 - px(26.),
+                            viewport.height * 0.5 - px(26.),
+                        ),
+                        size: size(px(52.), px(52.)),
+                    });
 
                 let from_el = if !is_settled_open && !is_closing_fade && from_op > 0.01 {
                     self.from_builder.as_ref().map(|builder| {
@@ -797,14 +842,18 @@ impl Render for Morph {
                     });
                 let scrim = Hsla::from(cx.theme().background()).opacity(max_scrim * clamped);
 
+                let from_surface = self
+                    .dynamic_origin
+                    .and_then(|(_, surface)| surface)
+                    .unwrap_or_else(|| (self.from_surface)(cx));
                 let shell = MorphShell {
                     origin,
                     placement: self.placement,
                     progress,
                     is_closing_fade,
-                    is_headless,
+                    is_headless: is_headless && !has_dynamic_origin,
                     is_settled_open,
-                    from_surface: (self.from_surface)(cx),
+                    from_surface,
                     to_surface,
                     from_el,
                     to_el,

@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_pages::{PageManager, router};
@@ -7,7 +7,7 @@ use rdm_core::task::TaskStatus;
 use crate::{
     components::{
         CircleActionButton, IconButton,
-        morph_component::Morph,
+        morph_component::{Morph, morph_origin},
         transition::{InteractionTransition, InteractiveState, lerp_hsla},
     },
     filters::downloads_filter,
@@ -364,36 +364,53 @@ impl Render for TitleBar {
                     .justify_end()
                     .child(right_drag)
                     .children(update_badge.map(|(label, is_downloading)| {
-                        div()
-                            .id("btn-titlebar-update-badge")
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .px_2p5()
-                            .py_1()
-                            .mr_2()
-                            .rounded_full()
-                            .bg(accent.opacity(0.15))
-                            .border_1()
-                            .border_color(accent.opacity(0.35))
-                            .text_color(accent)
-                            .text_xs()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(accent.opacity(0.25)))
-                            .on_click(move |_event, window, cx| {
-                                SettingsModal::open(SettingsTab::Advanced, window, cx);
-                            })
-                            .child(
-                                svg()
-                                    .path(if is_downloading {
-                                        "icons/refresh.svg"
-                                    } else {
-                                        "icons/download.svg"
-                                    })
-                                    .size_3()
-                                    .text_color(accent),
-                            )
-                            .child(label)
+                        let origin_bounds = Rc::new(Cell::new(None));
+                        let click_bounds = Rc::clone(&origin_bounds);
+                        morph_origin(
+                            origin_bounds,
+                            div()
+                                .id("btn-titlebar-update-badge")
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .px_2p5()
+                                .py_1()
+                                .mr_2()
+                                .rounded_full()
+                                .bg(accent.opacity(0.15))
+                                .border_1()
+                                .border_color(accent.opacity(0.35))
+                                .text_color(accent)
+                                .text_xs()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(accent.opacity(0.25)))
+                                .on_click(move |_event, window, cx| {
+                                    let surface =
+                                        crate::components::morph_component::MorphSurface::pill(
+                                            accent.opacity(0.15),
+                                            accent.opacity(0.35),
+                                            24.0,
+                                        );
+                                    SettingsModal::open_from(
+                                        SettingsTab::Advanced,
+                                        click_bounds.get(),
+                                        Some(surface),
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .child(
+                                    svg()
+                                        .path(if is_downloading {
+                                            "icons/refresh.svg"
+                                        } else {
+                                            "icons/download.svg"
+                                        })
+                                        .size_3()
+                                        .text_color(accent),
+                                )
+                                .child(label),
+                        )
                     }))
                     .when(show_window_controls, |this| {
                         this.child(

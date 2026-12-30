@@ -222,6 +222,16 @@ impl SettingsModal {
     }
 
     pub fn open(tab: SettingsTab, window: &mut Window, cx: &mut App) {
+        Self::open_from(tab, None, None, window, cx);
+    }
+
+    pub fn open_from(
+        tab: SettingsTab,
+        origin: Option<Bounds<Pixels>>,
+        from_surface: Option<MorphSurface>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         if !cx.has_global::<SettingsModalState>() {
             return;
         }
@@ -231,7 +241,7 @@ impl SettingsModal {
             state.morph.as_ref().and_then(WeakEntity::upgrade)
         });
         if let Some(morph) = morph {
-            morph.update(cx, |m, cx| m.open(window, cx));
+            morph.update(cx, |m, cx| m.open_from(origin, from_surface, window, cx));
         }
         window.refresh();
     }

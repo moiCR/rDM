@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use gpui::{App, AppContext, BorrowAppContext, Entity, Global, WeakEntity, Window};
+use gpui::{App, AppContext, BorrowAppContext, Bounds, Entity, Global, Pixels, WeakEntity, Window};
 
 use crate::{
     components::{
@@ -117,6 +117,16 @@ impl OpenFileConfirmModal {
     }
 
     pub fn open_or_confirm(path: &Path, window: &mut Window, cx: &mut App) {
+        Self::open_or_confirm_from(path, None, None, window, cx);
+    }
+
+    pub fn open_or_confirm_from(
+        path: &Path,
+        origin: Option<Bounds<Pixels>>,
+        from_surface: Option<MorphSurface>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         if !is_potentially_executable(path) {
             cx.open_with_system(path);
             return;
@@ -130,7 +140,7 @@ impl OpenFileConfirmModal {
             state.pending_path = Some(path_owned);
         });
         if let Some(morph) = weak_morph.and_then(|weak| weak.upgrade()) {
-            morph.update(cx, |m, cx| m.open(window, cx));
+            morph.update(cx, |m, cx| m.open_from(origin, from_surface, window, cx));
         }
     }
 }

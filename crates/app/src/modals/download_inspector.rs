@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_kit::{
@@ -13,7 +13,7 @@ use crate::{
         Button, ButtonVariants, FocusTransition, IconButton, ProgressBar, Select, SelectOption,
         compact_field,
         download_card::{format_bytes, task_progress_percent, truncate_file_name},
-        morph_component::{Morph, MorphHandle, MorphPlacement, MorphSurface},
+        morph_component::{Morph, MorphHandle, MorphPlacement, MorphSurface, morph_origin},
         toaster::{NotifyType, ToasterExt},
     },
     lang::ActiveLang,
@@ -840,7 +840,11 @@ impl Render for DownloadInspectorView {
                         .when(is_completed, |row| {
                             let file_to_open = task.output_path.clone();
                             let file_to_reveal = task.output_path.clone();
-                            row.child(
+                            let open_bounds = Rc::new(Cell::new(None));
+                            let open_bounds_click = Rc::clone(&open_bounds);
+                            let primary_fill = cx.theme().primary().fill;
+                            row.child(morph_origin(
+                                open_bounds,
                                 Self::icon_action(
                                     "inspector-open-file",
                                     "icons/external-link.svg",
@@ -849,13 +853,15 @@ impl Render for DownloadInspectorView {
                                 )
                                 .primary()
                                 .on_click(move |_, window, cx| {
-                                    OpenFileConfirmModal::open_or_confirm(
+                                    OpenFileConfirmModal::open_or_confirm_from(
                                         &file_to_open,
+                                        open_bounds_click.get(),
+                                        Some(MorphSurface::circle(primary_fill, 34.0)),
                                         window,
                                         cx,
                                     );
                                 }),
-                            )
+                            ))
                             .child(
                                 Self::icon_action(
                                     "inspector-open-folder",

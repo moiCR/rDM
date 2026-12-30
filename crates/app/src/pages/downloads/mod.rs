@@ -1,4 +1,4 @@
-use std::{collections::HashMap, f32::consts::TAU, time::Duration};
+use std::{cell::Cell, collections::HashMap, f32::consts::TAU, rc::Rc, time::Duration};
 
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_kit::component::button::ButtonRounded;
@@ -10,7 +10,7 @@ use crate::{
     components::{
         ActionTooltip, Button, IconButton, ProgressBar,
         download_card::{download_card_surface, format_bytes, task_progress_percent},
-        morph_component::{Morph, MorphHandle, MorphPlacement, MorphSurface},
+        morph_component::{Morph, MorphHandle, MorphPlacement, MorphSurface, morph_origin},
         toaster::{NotifyType, ToasterExt},
     },
     filters::{downloads_filter, reset_downloads_filter},
@@ -556,8 +556,11 @@ impl DownloadsPage {
                                 };
                                 let file_to_open = task.output_path.clone();
                                 let file_to_reveal = task.output_path.clone();
+                                let open_bounds = Rc::new(Cell::new(None));
+                                let open_bounds_click = Rc::clone(&open_bounds);
                                 actions
-                                    .child(
+                                    .child(morph_origin(
+                                        open_bounds,
                                         file_button(
                                             "download-card-open-file",
                                             "icons/external-link.svg",
@@ -565,14 +568,18 @@ impl DownloadsPage {
                                         )
                                         .on_click(
                                             move |_, window, cx| {
-                                                OpenFileConfirmModal::open_or_confirm(
+                                                let surface =
+                                                    MorphSurface::circle(palette.surface_hover, 30.0);
+                                                OpenFileConfirmModal::open_or_confirm_from(
                                                     &file_to_open,
+                                                    open_bounds_click.get(),
+                                                    Some(surface),
                                                     window,
                                                     cx,
                                                 );
                                             },
                                         ),
-                                    )
+                                    ))
                                     .child(
                                         file_button(
                                             "download-card-reveal-file",
