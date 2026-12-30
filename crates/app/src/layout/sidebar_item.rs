@@ -145,7 +145,6 @@ impl NavigationItem {
 struct SidebarVisual {
     bg: Hsla,
     text: Hsla,
-    icon: Hsla,
     indicator_bg: Hsla,
     indicator_h: f32,
 }
@@ -155,7 +154,6 @@ impl SidebarVisual {
         Self {
             bg: lerp_hsla(from.bg, to.bg, t),
             text: lerp_hsla(from.text, to.text, t),
-            icon: lerp_hsla(from.icon, to.icon, t),
             indicator_bg: lerp_hsla(from.indicator_bg, to.indicator_bg, t),
             indicator_h: lerp_f32(from.indicator_h, to.indicator_h, t),
         }
@@ -200,14 +198,14 @@ impl SidebarItem {
     fn visual_for(&self, key: ItemStateKey, cx: &App) -> SidebarVisual {
         let theme = cx.theme();
         let is_dark = cx.is_dark();
+        let accent = Hsla::from(theme.accent());
 
         if key.active {
             return SidebarVisual {
-                bg: Hsla::from(theme.bg_active()).opacity(if is_dark { 0.72 } else { 0.55 }),
-                text: Hsla::from(theme.color()),
-                icon: Hsla::from(theme.color_alt()),
-                indicator_bg: Hsla::from(theme.accent()),
-                indicator_h: 18.0,
+                bg: accent.opacity(if is_dark { 0.14 } else { 0.12 }),
+                text: accent,
+                indicator_bg: accent,
+                indicator_h: 20.0,
             };
         }
 
@@ -215,30 +213,26 @@ impl SidebarItem {
             InteractiveState::Idle => SidebarVisual {
                 bg: transparent_black(),
                 text: Hsla::from(theme.color_muted()),
-                icon: Hsla::from(theme.color_muted()).opacity(0.85),
-                indicator_bg: Hsla::from(theme.accent()).opacity(0.0),
+                indicator_bg: accent.opacity(0.0),
                 indicator_h: 0.0,
             },
             InteractiveState::Hovered => SidebarVisual {
                 bg: Hsla::from(theme.bg_hover()).opacity(if is_dark { 0.55 } else { 0.75 }),
                 text: Hsla::from(theme.color()),
-                icon: Hsla::from(theme.color()),
-                indicator_bg: Hsla::from(theme.accent()).opacity(0.0),
+                indicator_bg: accent.opacity(0.0),
                 indicator_h: 0.0,
             },
             InteractiveState::Pressed => SidebarVisual {
-                bg: Hsla::from(theme.bg_active()).opacity(if is_dark { 0.70 } else { 0.60 }),
+                bg: accent.opacity(if is_dark { 0.10 } else { 0.08 }),
                 text: Hsla::from(theme.color()),
-                icon: Hsla::from(theme.color()),
-                indicator_bg: Hsla::from(theme.accent()).opacity(0.45),
-                indicator_h: 6.0,
+                indicator_bg: accent.opacity(0.55),
+                indicator_h: 8.0,
             },
         }
     }
 
     fn build_row(
         visual: SidebarVisual,
-        icon_path: &'static str,
         label: SharedString,
         is_active: bool,
         unread: usize,
@@ -247,39 +241,34 @@ impl SidebarItem {
         div()
             .relative()
             .w_full()
-            .h(px(40.0))
-            .px(px(12.0))
+            .h(px(42.0))
+            .px(px(14.0))
             .rounded(px(12.0))
             .bg(visual.bg)
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(10.0))
+            .gap(px(8.0))
             .child(
                 div()
                     .absolute()
                     .left(px(0.0))
-                    .top(px((40.0 - visual.indicator_h) * 0.5))
+                    .top(px((42.0 - visual.indicator_h) * 0.5))
                     .w(px(3.0))
                     .h(px(visual.indicator_h))
                     .rounded_full()
                     .bg(visual.indicator_bg),
             )
             .child(
-                svg()
-                    .path(icon_path)
-                    .size(px(17.0))
-                    .flex_shrink_0()
-                    .text_color(visual.icon),
-            )
-            .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_sm()
+                    .font_family("Dancing Script")
+                    .text_size(px(21.0))
+                    .line_height(px(26.0))
                     .font_weight(if is_active {
-                        FontWeight::SEMIBOLD
+                        FontWeight::BOLD
                     } else {
                         FontWeight::MEDIUM
                     })
@@ -336,7 +325,6 @@ impl Render for SidebarItem {
         let from = self.visual_for(self.prev_key.unwrap_or(next_key), cx);
         let to = self.visual_for(next_key, cx);
         let label = self.item.label(cx);
-        let icon_path = self.item.icon();
         let generation = self.anim_gen;
         let accent = Hsla::from(cx.theme().accent());
         let unread = if self.item == NavigationItem::Notifications {
@@ -346,7 +334,7 @@ impl Render for SidebarItem {
         };
 
         let visual_el = if generation == 0 {
-            Self::build_row(to, icon_path, label, is_active, unread, accent).into_any_element()
+            Self::build_row(to, label, is_active, unread, accent).into_any_element()
         } else {
             div()
                 .w_full()
@@ -358,7 +346,6 @@ impl Render for SidebarItem {
                         let visual = SidebarVisual::lerp(from, to, delta);
                         el.child(Self::build_row(
                             visual,
-                            icon_path,
                             label.clone(),
                             is_active,
                             unread,
