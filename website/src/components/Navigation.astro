@@ -18,36 +18,20 @@ import { repository } from '../data/downloads';
 
       <div class="nav-gap" aria-hidden="true"></div>
 
-      <div class="nav-dock nav-dock-search" data-nav-dock="center">
-        <button
-          type="button"
-          data-palette-open
-          aria-label="Search rDM (Ctrl+K)"
-          class="rdm-pill-btn h-8.5 min-w-[146px] cursor-pointer justify-between px-3 text-xs sm:min-w-[216px]"
-        >
-          <span class="flex items-center gap-2 text-muted">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="11" cy="11" r="8" />
-              <path d="m21 21-4.3-4.3" />
-            </svg>
-            <span>Search rDM…</span>
-          </span>
-          <kbd class="hidden rounded-md border border-border bg-surface px-1.5 py-0.5 font-sans text-[10px] text-muted sm:inline-flex">
-            Ctrl+K
-          </kbd>
-        </button>
-      </div>
+      <nav
+        aria-label="Main navigation"
+        class="nav-dock nav-dock-links gap-3 px-4 text-xs font-medium sm:gap-5 sm:px-5"
+        data-nav-dock="center"
+      >
+        <a class="text-muted transition-colors hover:text-primary-text" href="#features">Features</a>
+        <a class="text-muted transition-colors hover:text-primary-text" href="#gallery">Gallery</a>
+        <a class="text-muted transition-colors hover:text-primary-text" href="#download">Download</a>
+        <a class="hidden text-muted transition-colors hover:text-primary-text sm:inline" href="#extensions">Extensions</a>
+      </nav>
 
       <div class="nav-gap" aria-hidden="true"></div>
 
       <div class="nav-dock nav-dock-actions gap-1.5" data-nav-dock="right">
-        <nav aria-label="Main navigation" class="hidden items-center gap-3.5 px-2 text-xs font-medium md:flex">
-          <a class="text-muted transition-colors hover:text-primary-text" href="#features">Features</a>
-          <a class="text-muted transition-colors hover:text-primary-text" href="#gallery">Gallery</a>
-          <a class="text-muted transition-colors hover:text-primary-text" href="#download">Download</a>
-          <a class="text-muted transition-colors hover:text-primary-text" href="#extensions">Extensions</a>
-        </nav>
-
         <button
           type="button"
           class="rdm-circle-btn size-8"

@@ -77,12 +77,12 @@
     height 380ms var(--rdm-ease-spring);
 }
 
-.nav-dock-search {
-  padding-inline: 5px;
+.nav-dock-links {
+  padding-inline: 18px;
 }
 
 .nav-dock-actions {
-  padding-inline: 8px 6px;
+  padding-inline: 6px;
 }
 
 .nav-gap {
@@ -112,12 +112,12 @@
   -webkit-backdrop-filter: none;
 }
 
-.nav-island[data-scrolled='true'] .nav-dock-search {
-  padding-inline: 0;
+.nav-island[data-scrolled='true'] .nav-dock-links {
+  padding-inline: 10px;
 }
 
 .nav-island[data-scrolled='true'] .nav-dock-actions {
-  padding-inline: 4px 2px;
+  padding-inline: 2px;
 }
 
 .nav-island[data-scrolled='true'] .nav-gap {
@@ -335,16 +335,6 @@ html[data-theme='light'] .rdm-switch[aria-checked='true'] .rdm-switch-thumb {
   box-shadow: var(--rdm-shadow);
   transform-origin: center center;
   will-change: transform, opacity, border-radius;
-}
-
-.morph-item {
-  transition: background-color 140ms ease, color 140ms ease;
-}
-
-.morph-item[data-selected='true'],
-.morph-item:hover {
-  background: var(--rdm-surface-hover);
-  color: var(--rdm-primary-text);
 }
 
 .gallery-image {

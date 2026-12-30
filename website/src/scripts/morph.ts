@@ -271,122 +271,15 @@ function initLightbox() {
   dialog.querySelector('.morph-backdrop')?.addEventListener('click', () => closeMorph());
 
   document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && activeMorph) {
+      event.preventDefault();
+      closeMorph();
+      return;
+    }
     if (activeMorph?.dialog !== dialog) return;
     if (event.key === 'ArrowLeft') renderSlide(index - 1);
     if (event.key === 'ArrowRight') renderSlide(index + 1);
   });
-
-  (window as unknown as { __rdmOpenLightbox?: (id: string, trigger: HTMLElement | null) => void }).__rdmOpenLightbox =
-    openById;
-}
-
-function initCommandPalette() {
-  const dialog = document.querySelector<HTMLElement>('[data-palette-dialog]');
-  const panel = dialog?.querySelector<HTMLElement>('.morph-panel');
-  const input = dialog?.querySelector<HTMLInputElement>('[data-palette-input]');
-  const empty = dialog?.querySelector<HTMLElement>('[data-palette-empty]');
-  const items = Array.from(dialog?.querySelectorAll<HTMLButtonElement>('[data-palette-item]') ?? []);
-  if (!dialog || !panel || !input) return;
-
-  let selectedIdx = 0;
-
-  const visibleItems = () => items.filter((item) => !item.hidden);
-
-  const highlight = (idx: number) => {
-    const list = visibleItems();
-    if (list.length === 0) return;
-    selectedIdx = (idx + list.length) % list.length;
-    for (const [i, item] of list.entries()) {
-      item.dataset.selected = i === selectedIdx ? 'true' : 'false';
-      if (i === selectedIdx) {
-        item.scrollIntoView({ block: 'nearest' });
-      }
-    }
-  };
-
-  const filter = () => {
-    const q = input.value.trim().toLowerCase();
-    let count = 0;
-    for (const item of items) {
-      const hay = `${item.dataset.title ?? ''} ${item.dataset.keywords ?? ''} ${item.dataset.group ?? ''}`.toLowerCase();
-      const match = !q || hay.includes(q);
-      item.hidden = !match;
-      item.dataset.selected = 'false';
-      if (match) count += 1;
-    }
-    if (empty) empty.hidden = count > 0;
-    highlight(0);
-  };
-
-  const execute = (item: HTMLButtonElement) => {
-    const action = item.dataset.action ?? '';
-    const value = item.dataset.value ?? '';
-    closeMorph(true);
-    if (action === 'scroll') {
-      document.querySelector(value)?.scrollIntoView({ behavior: 'smooth' });
-    } else if (action === 'theme') {
-      toggleTheme();
-    } else if (action === 'lightbox') {
-      const opener = (window as unknown as { __rdmOpenLightbox?: (id: string, trigger: HTMLElement | null) => void })
-        .__rdmOpenLightbox;
-      opener?.(value, null);
-    } else if (action === 'link') {
-      window.open(value, '_blank', 'noopener,noreferrer');
-    }
-  };
-
-  const open = (trigger: HTMLElement | null) => {
-    input.value = '';
-    filter();
-    openMorph(dialog, panel, trigger, () => input.focus({ preventScroll: true }));
-  };
-
-  document.addEventListener('click', (event) => {
-    const target = event.target as HTMLElement | null;
-    const opener = target?.closest<HTMLElement>('[data-palette-open]');
-    if (!opener) return;
-    open(opener);
-  });
-
-  document.addEventListener('keydown', (event) => {
-    const mod = event.ctrlKey || event.metaKey;
-    if (mod && event.key.toLowerCase() === 'k') {
-      event.preventDefault();
-      if (activeMorph?.dialog === dialog) {
-        closeMorph();
-      } else {
-        const defaultTrigger = document.querySelector<HTMLElement>('[data-palette-open]');
-        open(defaultTrigger);
-      }
-      return;
-    }
-    if (event.key === 'Escape' && activeMorph) {
-      event.preventDefault();
-      closeMorph();
-    }
-  });
-
-  input.addEventListener('input', filter);
-  input.addEventListener('keydown', (event) => {
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      highlight(selectedIdx + 1);
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      highlight(selectedIdx - 1);
-    } else if (event.key === 'Enter') {
-      event.preventDefault();
-      const target = visibleItems()[selectedIdx];
-      if (target) execute(target);
-    }
-  });
-
-  for (const item of items) {
-    item.addEventListener('click', () => execute(item));
-  }
-
-  dialog.querySelector('[data-morph-close]')?.addEventListener('click', () => closeMorph());
-  dialog.querySelector('.morph-backdrop')?.addEventListener('click', () => closeMorph());
 }
 
 function initSegmentsDemo() {
@@ -570,7 +463,6 @@ initTheme();
 initScrollDock();
 initHeroTabs();
 initLightbox();
-initCommandPalette();
 initSegmentsDemo();
 initInteractiveBento();
 initRevealAndSpotlight();
