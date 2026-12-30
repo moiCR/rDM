@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     components::{
-        IconButton,
+        IconButton, Select, SelectOption,
         morph_component::{Morph, MorphHandle, MorphPlacement, MorphSurface},
     },
     lang::{ActiveLang, Lang},
@@ -36,6 +36,10 @@ struct DownloadForm {
     checksum: Entity<InputState>,
     headers: Entity<TextareaState>,
     cookies: Entity<InputState>,
+    category_select: Entity<Select>,
+    selected_category: Option<String>,
+    manual_category: bool,
+    manual_directory: bool,
     network_expanded: bool,
     directory: PathBuf,
     referer: Option<String>,
@@ -176,6 +180,67 @@ impl DownloadForm {
         cx: &mut Context<Self>,
     ) -> Self {
         let config = cx.core().config().config();
+        let initial_category = item
+            .as_ref()
+            .and_then(|item| item.category_id.clone())
+            .or_else(|| {
+                let candidate = item
+                    .as_ref()
+                    .map(|item| item.file_name.as_str())
+                    .unwrap_or_default();
+                config
+                    .categories
+                    .match_filename(candidate)
+                    .map(|cat| cat.id.clone())
+            });
+        let initial_directory = item
+            .as_ref()
+            .map(|item| item.download_dir.clone())
+            .or_else(|| {
+                initial_category
+                    .as_deref()
+                    .and_then(|id| config.categories.find(id))
+                    .map(|cat| cat.directory.clone())
+            })
+            .unwrap_or_else(|| config.download_dir.clone());
+        let mut category_options = vec![SelectOption::new(
+            "__none__",
+            cx.lang().get("categories.uncategorized"),
+        )];
+        for cat in &config.categories.items {
+            category_options.push(SelectOption::new(cat.id.clone(), cat.name.clone()));
+        }
+        let selected_value = initial_category
+            .clone()
+            .unwrap_or_else(|| "__none__".into());
+        let weak_cat = cx.weak_entity();
+        let default_dir_for_cat = config.download_dir.clone();
+        let category_select = cx.new(|cx| {
+            Select::new("new-download-category-select", category_options, cx)
+                .selected(selected_value)
+                .min_menu_width(170.0)
+                .on_change(move |value, _, cx| {
+                    let next = if value.as_ref() == "__none__" {
+                        None
+                    } else {
+                        Some(value.to_string())
+                    };
+                    let fallback = default_dir_for_cat.clone();
+                    let _ = weak_cat.update(cx, |this, cx| {
+                        this.manual_category = true;
+                        this.selected_category = next.clone();
+                        if !this.manual_directory {
+                            let cfg = cx.core().config().config();
+                            this.directory = next
+                                .as_deref()
+                                .and_then(|id| cfg.categories.find(id))
+                                .map(|cat| cat.directory.clone())
+                                .unwrap_or(fallback);
+                        }
+                        cx.notify();
+                    });
+                })
+        });
         let url = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx)
                 .placeholder(cx.lang().get("new_download.url_placeholder"));
@@ -226,12 +291,14 @@ impl DownloadForm {
             cx.subscribe(&url, |this, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.error = None;
+                    this.auto_select_category(cx);
                     cx.notify();
                 }
             }),
             cx.subscribe(&file_name, |this, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.error = None;
+                    this.auto_select_category(cx);
                     cx.notify();
                 }
             }),
@@ -262,13 +329,15 @@ impl DownloadForm {
             checksum,
             headers,
             cookies,
+            category_select,
+            selected_category: initial_category.clone(),
+            manual_category: item.as_ref().and_then(|i| i.category_id.as_ref()).is_some(),
+            manual_directory: false,
             network_expanded: false,
             url,
             file_name,
             connections,
-            directory: item
-                .as_ref()
-                .map_or(config.download_dir, |item| item.download_dir.clone()),
+            directory: initial_directory,
             referer: item.as_ref().and_then(|item| item.referer.clone()),
             post_process: item.and_then(|item| item.post_process),
             advanced: false,
@@ -364,6 +433,35 @@ impl DownloadForm {
         cx.notify();
     }
 
+    fn auto_select_category(&mut self, cx: &mut Context<Self>) {
+        if self.manual_category {
+            return;
+        }
+        let name = self.file_name.read(cx).value().to_string();
+        let candidate = if !name.trim().is_empty() {
+            name
+        } else {
+            let url = self.url.read(cx).value().to_string();
+            url.split(['?', '#'])
+                .next()
+                .and_then(|base| base.rsplit('/').next())
+                .unwrap_or_default()
+                .to_string()
+        };
+        let cfg = cx.core().config().config();
+        let matched = cfg.categories.match_filename(&candidate).cloned();
+        let next_id = matched.as_ref().map(|cat| cat.id.clone());
+        if self.selected_category != next_id {
+            self.selected_category = next_id.clone();
+            let select_value = SharedString::from(next_id.unwrap_or_else(|| "__none__".into()));
+            self.category_select
+                .update(cx, |sel, cx| sel.set_selected(Some(select_value), cx));
+            if !self.manual_directory {
+                self.directory = matched.map(|cat| cat.directory).unwrap_or(cfg.download_dir);
+            }
+        }
+    }
+
     fn choose_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.submitting || self.created_task.is_some() {
             return;
@@ -381,6 +479,7 @@ impl DownloadForm {
                 let _ = entity.update(cx, |this, cx| {
                     if !this.submitting && this.created_task.is_none() {
                         this.directory = path;
+                        this.manual_directory = true;
                         this.error = None;
                         cx.notify();
                     }
@@ -428,7 +527,7 @@ impl DownloadForm {
             directory: Some(self.directory.clone()),
             connections: Some(connections),
             referer: self.referer.clone(),
-            category_id: None,
+            category_id: self.selected_category.clone(),
             post_process: self.post_process.clone(),
             retry_task: self.created_task,
             network_options,

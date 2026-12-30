@@ -146,6 +146,26 @@ impl Render for DownloadForm {
                                                     .flex()
                                                     .items_center()
                                                     .justify_between()
+                                                    .gap_3()
+                                                    .px_1()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(muted)
+                                                            .child(cx.lang().get("new_download.category")),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .w(px(190.0))
+                                                            .child(self.category_select.clone()),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
                                                     .gap_2()
                                                     .child(
                                                         Button::new("new-download-advanced")
