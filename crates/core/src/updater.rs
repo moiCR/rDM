@@ -137,9 +137,13 @@ fn select_public_key(raw: Option<&str>) -> Result<String, EngineError> {
 }
 
 pub fn configured_public_key() -> Result<String, EngineError> {
+    #[cfg(any(debug_assertions, test))]
     let runtime_key = std::env::var("RDM_UPDATER_PUBKEY")
         .ok()
         .or_else(|| std::env::var("RDM_UPDATER_PUBLIC_KEY").ok());
+    #[cfg(not(any(debug_assertions, test)))]
+    let runtime_key: Option<String> = None;
+
     let candidate = runtime_key
         .as_deref()
         .map(str::trim)
@@ -187,7 +191,10 @@ pub fn cleanup_stale_installers() {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_file() {
+        if let Ok(meta) = std::fs::symlink_metadata(&path)
+            && !meta.file_type().is_symlink()
+            && meta.is_file()
+        {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -260,23 +267,21 @@ fn stage_and_launch_windows_installer(version: &str, bytes: &[u8]) -> Result<(),
         return Err(EngineError::UpdateError("updater.invalid_package".into()));
     }
 
-    let installer_path = directory.join(format!("rDM-{safe_version}-setup.exe"));
-    let temp_path = directory.join(format!("rDM-{safe_version}-{}.part", uuid::Uuid::new_v4()));
+    let installer_path = directory.join(format!("rDM-{safe_version}-{}.exe", uuid::Uuid::new_v4()));
 
     let write_result = (|| -> Result<(), EngineError> {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&temp_path)?;
+            .open(&installer_path)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        std::fs::rename(&temp_path, &installer_path)?;
         Ok(())
     })();
 
     if let Err(error) = write_result {
-        let _ = std::fs::remove_file(&temp_path);
+        let _ = std::fs::remove_file(&installer_path);
         return Err(error);
     }
 

@@ -134,17 +134,54 @@ impl ConfigManager {
     }
 
     pub fn save(&self) -> Result<(), ConfigError> {
+        use std::io::Write;
+
         let _save_guard = match self.save_lock.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
         let current = self.app_config();
-        if let Some(parent) = self.config_file_path.parent() {
-            std::fs::create_dir_all(parent)?;
+        let parent = self
+            .config_file_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        let parent_existed = parent.exists();
+        std::fs::create_dir_all(parent)?;
+        #[cfg(unix)]
+        if !parent_existed {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
         }
+        #[cfg(not(unix))]
+        let _ = parent_existed;
+
         let serialized = serde_json::to_string_pretty(&current)?;
-        std::fs::write(&self.config_file_path, serialized)?;
-        Ok(())
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let temp_path = parent.join(format!(".settings-{}-{nonce}.tmp", std::process::id()));
+
+        let write_result = (|| -> Result<(), ConfigError> {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&temp_path)?;
+            file.write_all(serialized.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&temp_path, &self.config_file_path)?;
+            Ok(())
+        })();
+
+        if write_result.is_err() {
+            let _ = std::fs::remove_file(&temp_path);
+        }
+        write_result
     }
 
     pub fn load_from_path(path: &Path) -> Result<AppConfig, ConfigError> {

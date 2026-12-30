@@ -612,6 +612,11 @@ impl DownloadModule {
                 {
                     task.set_status(TaskStatus::Failed(err.to_string()));
                 } else {
+                    DiskManager::apply_mark_of_the_web(
+                        &task.output_path,
+                        &task.url(),
+                        task.referer().as_deref(),
+                    );
                     task.set_status(TaskStatus::Completed);
                     task.clear_sensitive_credentials();
                 }
@@ -676,6 +681,11 @@ impl DownloadModule {
                 {
                     monitor_task.set_status(TaskStatus::Failed(err.to_string()));
                 } else {
+                    DiskManager::apply_mark_of_the_web(
+                        &monitor_task.output_path,
+                        &monitor_task.url(),
+                        monitor_task.referer().as_deref(),
+                    );
                     monitor_task.set_status(TaskStatus::Completed);
                     monitor_task.clear_sensitive_credentials();
                 }
@@ -719,6 +729,11 @@ impl DownloadModule {
                         {
                             TaskStatus::Failed(err.to_string())
                         } else {
+                            DiskManager::apply_mark_of_the_web(
+                                &task.output_path,
+                                &task.url(),
+                                task.referer().as_deref(),
+                            );
                             task.clear_sensitive_credentials();
                             TaskStatus::Completed
                         }
@@ -1056,11 +1071,13 @@ async fn persist_tasks_to_disk(
     tokio::fs::create_dir_all(state_dir).await?;
     let temp = state_dir.join(format!(".tasks-{}.tmp", Uuid::new_v4()));
     let result = async {
-        let mut file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .await?;
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp).await?;
         file.write_all(&json).await?;
         file.sync_all().await?;
         drop(file);

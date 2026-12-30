@@ -211,6 +211,55 @@ impl DiskManager {
         }
         Ok(())
     }
+
+    pub fn apply_mark_of_the_web(path: &Path, url: &str, referer: Option<&str>) {
+        #[cfg(windows)]
+        {
+            use std::ffi::OsString;
+
+            let content = format_zone_identifier(url, referer);
+            let mut ads = OsString::from(path.as_os_str());
+            ads.push(":Zone.Identifier");
+            let _ = std::fs::write(PathBuf::from(ads), content);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, url, referer);
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn sanitize_motw_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut parsed = reqwest::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    let cleaned: String = parsed
+        .as_str()
+        .chars()
+        .filter(|&c| !matches!(c, '\r' | '\n' | '\0'))
+        .collect();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+#[cfg(any(windows, test))]
+fn format_zone_identifier(url: &str, referer: Option<&str>) -> String {
+    let mut lines = vec!["[ZoneTransfer]".to_string(), "ZoneId=3".to_string()];
+    if let Some(clean_ref) = referer.and_then(sanitize_motw_url) {
+        lines.push(format!("ReferrerUrl={clean_ref}"));
+    }
+    if let Some(clean_host) = sanitize_motw_url(url) {
+        lines.push(format!("HostUrl={clean_host}"));
+    }
+    lines.push(String::new());
+    lines.join("\r\n")
 }
 
 fn hash_file<D: Digest>(file: &mut std::fs::File) -> Result<String, EngineError> {
@@ -325,6 +374,47 @@ mod tests {
         assert!(matches!(err, Err(EngineError::ChecksumMismatch { .. })));
 
         let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+        Ok(())
+    }
+
+    #[test]
+    fn zone_identifier_strips_userinfo_and_rejects_bad_schemes() {
+        let formatted = format_zone_identifier(
+            "https://user:pass@example.com/file.exe\r\nEvil=1",
+            Some("https://ref.example.com/page"),
+        );
+        assert!(formatted.starts_with("[ZoneTransfer]\r\nZoneId=3\r\n"));
+        assert!(formatted.contains("ReferrerUrl=https://ref.example.com/page\r\n"));
+        assert!(formatted.contains("HostUrl=https://example.com/file.exe"));
+        assert!(!formatted.contains("user:pass"));
+        assert!(!formatted.contains("\r\nEvil=1"));
+
+        let file_scheme = format_zone_identifier("file:///etc/passwd", Some("javascript:alert(1)"));
+        assert_eq!(file_scheme, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn apply_mark_of_the_web_writes_ads_when_supported() -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = std::env::temp_dir().join(format!("rdm_motw_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir)?;
+        let file_path = temp_dir.join("sample.exe");
+        std::fs::write(&file_path, b"mz")?;
+
+        DiskManager::apply_mark_of_the_web(
+            &file_path,
+            "https://example.com/sample.exe",
+            Some("https://example.com/"),
+        );
+
+        let mut ads = file_path.as_os_str().to_os_string();
+        ads.push(":Zone.Identifier");
+        if let Ok(content) = std::fs::read_to_string(PathBuf::from(ads)) {
+            assert!(content.contains("ZoneId=3"));
+            assert!(content.contains("HostUrl=https://example.com/sample.exe"));
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
         Ok(())
     }
 }
