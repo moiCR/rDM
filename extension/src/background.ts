@@ -47,6 +47,15 @@ async function getCookiesForUrl(url: string): Promise<string | null> {
   }
 }
 
+function sanitizeServerHost(host: unknown): string {
+  if (typeof host !== "string") return "127.0.0.1";
+  const normalized = host.trim().toLowerCase();
+  if (normalized === "127.0.0.1" || normalized === "localhost" || normalized === "[::1]") {
+    return normalized;
+  }
+  return "127.0.0.1";
+}
+
 const DEFAULT_SETTINGS: Settings = {
   language: "en",
   interceptDownloads: true,
@@ -60,7 +69,12 @@ const tabMediaMap = new Map<number, MediaInfo[]>();
 
 async function refreshSettingsCache(): Promise<Settings> {
   const result = await chrome.storage.local.get(DEFAULT_SETTINGS);
-  cachedSettings = { ...DEFAULT_SETTINGS, ...result, language: resolveLanguage(result.language) };
+  cachedSettings = {
+    ...DEFAULT_SETTINGS,
+    ...result,
+    serverHost: sanitizeServerHost(result.serverHost),
+    language: resolveLanguage(result.language),
+  };
   return cachedSettings;
 }
 
@@ -87,7 +101,8 @@ function updateContextMenu() {
 }
 
 function getServerUrl(settings: Settings, endpoint: string): string {
-  return `http://${settings.serverHost}:${settings.serverPort}${endpoint}`;
+  const host = sanitizeServerHost(settings.serverHost);
+  return `http://${host}:${settings.serverPort}${endpoint}`;
 }
 
 async function pingServer(settings: Settings): Promise<boolean> {
@@ -95,6 +110,9 @@ async function pingServer(settings: Settings): Promise<boolean> {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 1200);
     const response = await fetch(getServerUrl(settings, "/api/v1/ping"), {
+      headers: {
+        "X-RDM-Client": "extension",
+      },
       signal: controller.signal,
     });
     clearTimeout(timeoutId);
@@ -118,6 +136,7 @@ async function sendDownloadToRdm(options: DownloadOptions): Promise<{
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        "X-RDM-Client": "extension",
       },
       body: JSON.stringify({
         url: options.url,
@@ -487,8 +506,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message.type === "SAVE_SETTINGS") {
     (async () => {
-      cachedSettings = { ...cachedSettings, ...message.settings, language: resolveLanguage(message.settings?.language) };
-      await chrome.storage.local.set(message.settings);
+      const sanitized = {
+        ...message.settings,
+        serverHost: sanitizeServerHost(message.settings?.serverHost),
+        language: resolveLanguage(message.settings?.language),
+      };
+      cachedSettings = { ...cachedSettings, ...sanitized };
+      await chrome.storage.local.set(sanitized);
       sendResponse({ success: true });
     })();
     return true;

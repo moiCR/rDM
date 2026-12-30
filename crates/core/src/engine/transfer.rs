@@ -262,7 +262,7 @@ pub(super) fn resolve_referer(url_str: &str, custom_referer: Option<&str>) -> Op
 
     None
 }
-pub(super) fn decode_and_sanitize_filename(raw_name: &str) -> String {
+pub(crate) fn decode_and_sanitize_filename(raw_name: &str) -> String {
     let replaced_plus = raw_name.replace('+', " ");
     let decoded = percent_encoding::percent_decode_str(&replaced_plus)
         .decode_utf8_lossy()

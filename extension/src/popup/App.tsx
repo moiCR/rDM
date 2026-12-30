@@ -32,6 +32,15 @@ interface SniffedMedia {
   referer?: string | null;
 }
 
+function sanitizeServerHost(host: unknown): string {
+  if (typeof host !== "string") return "127.0.0.1";
+  const normalized = host.trim().toLowerCase();
+  if (normalized === "127.0.0.1" || normalized === "localhost" || normalized === "[::1]") {
+    return normalized;
+  }
+  return "127.0.0.1";
+}
+
 function formatSize(bytes: number): string {
   if (!bytes || bytes <= 0) return "";
   const units = ["B", "KB", "MB", "GB"];
@@ -102,7 +111,7 @@ export function App() {
       const loadedSettings: Settings = {
         language: resolveLanguage(response.settings?.language),
         interceptDownloads: response.settings?.interceptDownloads ?? true,
-        serverHost: response.settings?.serverHost ?? "127.0.0.1",
+        serverHost: sanitizeServerHost(response.settings?.serverHost),
         serverPort: response.settings?.serverPort ?? 9654,
         showNotifications: response.settings?.showNotifications ?? true,
       };
@@ -125,8 +134,14 @@ export function App() {
         const ytVideoId = extractYouTubeVideoId(activeUrl);
         if (ytVideoId) {
           try {
+            const safeHost = sanitizeServerHost(loadedSettings.serverHost);
             const resp = await fetch(
-              `http://${loadedSettings.serverHost}:${loadedSettings.serverPort}/api/v1/youtube?v=${encodeURIComponent(ytVideoId)}`
+              `http://${safeHost}:${loadedSettings.serverPort}/api/v1/youtube?v=${encodeURIComponent(ytVideoId)}`,
+              {
+                headers: {
+                  "X-RDM-Client": "extension",
+                },
+              }
             );
             if (resp.ok) {
               const data = await resp.json();
@@ -205,6 +220,7 @@ export function App() {
       parsedPort >= 1024 && parsedPort <= 65535 ? parsedPort : 9654;
     const updated: Settings = {
       ...settings,
+      serverHost: sanitizeServerHost(settings.serverHost),
       serverPort: validPort,
     };
     setSettings(updated);

@@ -20,6 +20,7 @@ pub(crate) use multimedia::normalize_post_process;
 pub use multimedia::{
     FfmpegStatus, MediaFormat, MediaProbe, YouTubeFormat, YtDlpStatus, extract_youtube_video_id,
 };
+pub(crate) use transfer::decode_and_sanitize_filename as sanitize_filename;
 
 #[derive(Debug, Clone)]
 pub struct ResourceProbe {

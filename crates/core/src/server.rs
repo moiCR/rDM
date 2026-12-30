@@ -1,11 +1,22 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
+    sync::Semaphore,
 };
 use uuid::Uuid;
 
-use crate::{Core, engine::normalize_post_process, error::EngineError, task::PostProcessAction};
+use crate::{
+    Core,
+    engine::{normalize_post_process, sanitize_filename},
+    error::EngineError,
+    task::PostProcessAction,
+};
+
+const MAX_CONCURRENT_CONNECTIONS: usize = 32;
+const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_HEADER_BYTES: usize = 16_384;
+const MAX_BODY_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterceptedDownload {
@@ -67,7 +78,16 @@ pub struct ErrorResponse {
 struct ParsedRequest {
     method: String,
     path: String,
+    host: Option<String>,
+    origin: Option<String>,
+    sec_fetch_site: Option<String>,
+    content_type: Option<String>,
     body: Vec<u8>,
+}
+
+enum ParseError {
+    BadRequest,
+    PayloadTooLarge,
 }
 
 pub async fn run_server(core: Arc<Core>) -> Result<(), EngineError> {
@@ -78,6 +98,7 @@ pub async fn run_server(core: Arc<Core>) -> Result<(), EngineError> {
 
     let bind_address = format!("127.0.0.1:{}", config.server_port);
     let listener = TcpListener::bind(&bind_address).await?;
+    let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
 
     loop {
         let (stream, _) = match listener.accept().await {
@@ -85,32 +106,72 @@ pub async fn run_server(core: Arc<Core>) -> Result<(), EngineError> {
             Err(_) => continue,
         };
 
+        let Ok(permit) = Arc::clone(&semaphore).try_acquire_owned() else {
+            drop(stream);
+            continue;
+        };
+
         let core_clone = Arc::clone(&core);
         tokio::spawn(async move {
+            let _permit = permit;
             let _ = handle_connection(stream, core_clone).await;
         });
     }
 }
 
 async fn handle_connection(mut stream: TcpStream, core: Arc<Core>) -> Result<(), EngineError> {
-    let parsed = match parse_http_request(&mut stream).await {
-        Ok(req) => req,
-        Err(_) => {
-            send_json_response(
-                &mut stream,
-                400,
-                &ErrorResponse {
-                    status: "error".to_string(),
-                    message: "Bad Request".to_string(),
-                },
-            )
-            .await?;
-            return Ok(());
-        }
-    };
+    let parsed =
+        match tokio::time::timeout(REQUEST_READ_TIMEOUT, parse_http_request(&mut stream)).await {
+            Ok(Ok(req)) => req,
+            Ok(Err(ParseError::PayloadTooLarge)) => {
+                send_json_response(
+                    &mut stream,
+                    413,
+                    None,
+                    &ErrorResponse {
+                        status: "error".to_string(),
+                        message: "Payload Too Large".to_string(),
+                    },
+                )
+                .await?;
+                return Ok(());
+            }
+            Ok(Err(ParseError::BadRequest)) | Err(_) => {
+                send_json_response(
+                    &mut stream,
+                    400,
+                    None,
+                    &ErrorResponse {
+                        status: "error".to_string(),
+                        message: "Bad Request".to_string(),
+                    },
+                )
+                .await?;
+                return Ok(());
+            }
+        };
+
+    if !is_loopback_host(parsed.host.as_deref())
+        || !is_allowed_origin(parsed.origin.as_deref())
+        || is_blocked_fetch_site(parsed.sec_fetch_site.as_deref(), parsed.origin.as_deref())
+    {
+        send_json_response(
+            &mut stream,
+            403,
+            None,
+            &ErrorResponse {
+                status: "error".to_string(),
+                message: "Forbidden".to_string(),
+            },
+        )
+        .await?;
+        return Ok(());
+    }
+
+    let allowed_origin = parsed.origin.as_deref();
 
     if parsed.method == "OPTIONS" {
-        send_cors_preflight(&mut stream).await?;
+        send_cors_preflight(&mut stream, allowed_origin).await?;
         return Ok(());
     }
 
@@ -121,22 +182,36 @@ async fn handle_connection(mut stream: TcpStream, core: Arc<Core>) -> Result<(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 name: "rDM".to_string(),
             };
-            send_json_response(&mut stream, 200, &response).await?;
+            send_json_response(&mut stream, 200, allowed_origin, &response).await?;
         }
         ("GET", path) if path.starts_with("/api/v1/youtube?v=") => {
             let video_id = path.trim_start_matches("/api/v1/youtube?v=").trim();
+            if !is_valid_youtube_video_id(video_id) {
+                send_json_response(
+                    &mut stream,
+                    400,
+                    allowed_origin,
+                    &ErrorResponse {
+                        status: "error".to_string(),
+                        message: "Invalid YouTube video ID".to_string(),
+                    },
+                )
+                .await?;
+                return Ok(());
+            }
             match core.engine().resolve_youtube_formats(video_id).await {
                 Ok(formats) => {
                     let response = YouTubeFormatsResponse {
                         status: "ok".to_string(),
                         formats,
                     };
-                    send_json_response(&mut stream, 200, &response).await?;
+                    send_json_response(&mut stream, 200, allowed_origin, &response).await?;
                 }
                 Err(err) => {
                     send_json_response(
                         &mut stream,
                         500,
+                        allowed_origin,
                         &ErrorResponse {
                             status: "error".to_string(),
                             message: err.to_string(),
@@ -147,6 +222,20 @@ async fn handle_connection(mut stream: TcpStream, core: Arc<Core>) -> Result<(),
             }
         }
         ("POST", "/api/v1/download") | ("POST", "/download") => {
+            if !is_json_content_type(parsed.content_type.as_deref()) {
+                send_json_response(
+                    &mut stream,
+                    415,
+                    allowed_origin,
+                    &ErrorResponse {
+                        status: "error".to_string(),
+                        message: "Content-Type must be application/json".to_string(),
+                    },
+                )
+                .await?;
+                return Ok(());
+            }
+
             let download_req: ExtensionDownloadRequest = match serde_json::from_slice(&parsed.body)
             {
                 Ok(req) => req,
@@ -154,6 +243,7 @@ async fn handle_connection(mut stream: TcpStream, core: Arc<Core>) -> Result<(),
                     send_json_response(
                         &mut stream,
                         400,
+                        allowed_origin,
                         &ErrorResponse {
                             status: "error".to_string(),
                             message: format!("Invalid JSON: {err}"),
@@ -165,25 +255,47 @@ async fn handle_connection(mut stream: TcpStream, core: Arc<Core>) -> Result<(),
             };
 
             let trimmed_url = download_req.url.trim().to_string();
-            if trimmed_url.is_empty() {
+            if trimmed_url.is_empty() || !is_valid_http_url(&trimmed_url) {
                 send_json_response(
                     &mut stream,
                     400,
+                    allowed_origin,
                     &ErrorResponse {
                         status: "error".to_string(),
-                        message: "URL cannot be empty".to_string(),
+                        message: "Invalid download URL".to_string(),
                     },
                 )
                 .await?;
                 return Ok(());
             }
 
+            let sanitized_audio_url = match download_req.audio_url.as_deref().map(str::trim) {
+                Some(raw) if !raw.is_empty() => {
+                    if !is_valid_http_url(raw) {
+                        send_json_response(
+                            &mut stream,
+                            400,
+                            allowed_origin,
+                            &ErrorResponse {
+                                status: "error".to_string(),
+                                message: "Invalid audio URL".to_string(),
+                            },
+                        )
+                        .await?;
+                        return Ok(());
+                    }
+                    Some(raw.to_string())
+                }
+                _ => None,
+            };
+
+            let validated_referer = sanitize_referer(download_req.referer.as_deref());
             let validated_cookies = sanitize_cookies(download_req.cookies.as_deref());
             let probe_result = core
                 .engine()
                 .probe_with_headers(
                     &trimmed_url,
-                    download_req.referer.as_deref(),
+                    validated_referer.as_deref(),
                     &[],
                     validated_cookies.as_deref(),
                 )
@@ -191,18 +303,15 @@ async fn handle_connection(mut stream: TcpStream, core: Arc<Core>) -> Result<(),
 
             let requested_name = download_req
                 .filename
-                .as_ref()
-                .and_then(|name| std::path::Path::new(name.trim()).file_name())
-                .and_then(|os_name| os_name.to_str())
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| s.to_string());
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(sanitize_filename);
 
-            let mut explicit_post_process = if let Some(ref audio_url) = download_req.audio_url
-                && !audio_url.trim().is_empty()
-            {
+            let mut explicit_post_process = if let Some(audio_url) = sanitized_audio_url {
                 Some(PostProcessAction::MuxVideoAudio {
                     video_size: download_req.video_size.unwrap_or(0),
-                    audio_url: audio_url.trim().to_string(),
+                    audio_url,
                     audio_size: download_req.audio_size.unwrap_or(0),
                 })
             } else {
@@ -217,7 +326,7 @@ async fn handle_connection(mut stream: TcpStream, core: Arc<Core>) -> Result<(),
                     .infer_post_process(
                         &trimmed_url,
                         requested_name.as_deref(),
-                        download_req.referer.as_deref(),
+                        validated_referer.as_deref(),
                     )
                     .await;
             }
@@ -269,7 +378,7 @@ async fn handle_connection(mut stream: TcpStream, core: Arc<Core>) -> Result<(),
                 total_size,
                 content_type,
                 supports_ranges,
-                referer: download_req.referer,
+                referer: validated_referer,
                 cookies: validated_cookies,
                 connections,
                 download_dir,
@@ -285,12 +394,13 @@ async fn handle_connection(mut stream: TcpStream, core: Arc<Core>) -> Result<(),
                 file_name,
                 total_size,
             };
-            send_json_response(&mut stream, 200, &response).await?;
+            send_json_response(&mut stream, 200, allowed_origin, &response).await?;
         }
         _ => {
             send_json_response(
                 &mut stream,
                 404,
+                allowed_origin,
                 &ErrorResponse {
                     status: "error".to_string(),
                     message: "Not Found".to_string(),
@@ -301,6 +411,82 @@ async fn handle_connection(mut stream: TcpStream, core: Arc<Core>) -> Result<(),
     }
 
     Ok(())
+}
+
+fn is_loopback_host(host: Option<&str>) -> bool {
+    let Some(raw) = host.map(str::trim).filter(|h| !h.is_empty()) else {
+        return false;
+    };
+    let bare = if let Some(rest) = raw.strip_prefix('[') {
+        let Some((addr, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if !after.is_empty() && !after.starts_with(':') {
+            return false;
+        }
+        addr
+    } else {
+        raw.split_once(':').map_or(raw, |(h, _)| h)
+    };
+    matches!(
+        bare.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1"
+    )
+}
+
+fn is_allowed_origin(origin: Option<&str>) -> bool {
+    let Some(raw) = origin.map(str::trim) else {
+        return true;
+    };
+    if raw.is_empty() || raw.bytes().any(|b| b < 32 || b == 127) {
+        return false;
+    }
+    let lower = raw.to_ascii_lowercase();
+    lower.starts_with("chrome-extension://")
+        || lower.starts_with("moz-extension://")
+        || lower.starts_with("safari-web-extension://")
+        || lower.starts_with("edge-extension://")
+}
+
+fn is_blocked_fetch_site(sec_fetch_site: Option<&str>, origin: Option<&str>) -> bool {
+    if origin.is_some() {
+        return false;
+    }
+    sec_fetch_site.map(str::trim).is_some_and(|site| {
+        matches!(
+            site.to_ascii_lowercase().as_str(),
+            "cross-site" | "same-site"
+        )
+    })
+}
+
+fn is_json_content_type(content_type: Option<&str>) -> bool {
+    content_type
+        .and_then(|value| value.split(';').next())
+        .map(str::trim)
+        .is_some_and(|mime| mime.eq_ignore_ascii_case("application/json"))
+}
+
+fn is_valid_http_url(raw: &str) -> bool {
+    reqwest::Url::parse(raw).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+}
+
+fn is_valid_youtube_video_id(id: &str) -> bool {
+    id.len() == 11
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn sanitize_referer(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty()
+        || trimmed.bytes().any(|byte| byte < 32 || byte == 127)
+        || !is_valid_http_url(trimmed)
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
 }
 
 fn sanitize_cookies(raw: Option<&str>) -> Option<String> {
@@ -316,35 +502,22 @@ fn fallback_filename_from_url(url_str: &str) -> String {
         && let Some(mut segments) = parsed.path_segments()
         && let Some(last) = segments.rfind(|s| !s.is_empty())
     {
-        let decoded = percent_encoding::percent_decode_str(last).decode_utf8_lossy();
-        let sanitized: String = decoded
-            .chars()
-            .map(|c| match c {
-                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-                c if c.is_control() => '_',
-                c => c,
-            })
-            .collect();
-        let trimmed = sanitized.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
+        return sanitize_filename(last);
     }
     "download.bin".to_string()
 }
 
-async fn parse_http_request(stream: &mut TcpStream) -> Result<ParsedRequest, EngineError> {
+async fn parse_http_request(stream: &mut TcpStream) -> Result<ParsedRequest, ParseError> {
     let mut buffer = [0u8; 4096];
     let mut header_bytes = Vec::new();
 
     loop {
-        let bytes_read = stream.read(&mut buffer).await?;
+        let bytes_read = stream
+            .read(&mut buffer)
+            .await
+            .map_err(|_| ParseError::BadRequest)?;
         if bytes_read == 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "Connection closed before headers received",
-            )
-            .into());
+            return Err(ParseError::BadRequest);
         }
 
         header_bytes.extend_from_slice(&buffer[..bytes_read]);
@@ -359,37 +532,65 @@ async fn parse_http_request(stream: &mut TcpStream) -> Result<ParsedRequest, Eng
             let path = parts.next().unwrap_or("").to_string();
 
             let mut content_length = 0usize;
+            let mut host = None;
+            let mut origin = None;
+            let mut sec_fetch_site = None;
+            let mut content_type = None;
             for line in lines {
-                if let Some((key, val)) = line.split_once(':')
-                    && key.trim().eq_ignore_ascii_case("content-length")
-                    && let Ok(len) = val.trim().parse::<usize>()
-                {
-                    content_length = len.min(1024 * 1024);
+                if let Some((key, val)) = line.split_once(':') {
+                    let key_trimmed = key.trim();
+                    let val_trimmed = val.trim();
+                    if key_trimmed.eq_ignore_ascii_case("content-length") {
+                        let len = val_trimmed
+                            .parse::<usize>()
+                            .map_err(|_| ParseError::BadRequest)?;
+                        if len > MAX_BODY_BYTES {
+                            return Err(ParseError::PayloadTooLarge);
+                        }
+                        content_length = len;
+                    } else if key_trimmed.eq_ignore_ascii_case("host") {
+                        host = Some(val_trimmed.to_string());
+                    } else if key_trimmed.eq_ignore_ascii_case("origin") {
+                        origin = Some(val_trimmed.to_string());
+                    } else if key_trimmed.eq_ignore_ascii_case("sec-fetch-site") {
+                        sec_fetch_site = Some(val_trimmed.to_string());
+                    } else if key_trimmed.eq_ignore_ascii_case("content-type") {
+                        content_type = Some(val_trimmed.to_string());
+                    }
                 }
             }
 
-            let initial_body = header_bytes[pos + 4..].to_vec();
-            let mut body = initial_body;
+            let mut body = header_bytes[pos + 4..].to_vec();
+            if body.len() > MAX_BODY_BYTES {
+                return Err(ParseError::PayloadTooLarge);
+            }
 
             while body.len() < content_length {
                 let remaining = content_length - body.len();
                 let to_read = remaining.min(buffer.len());
-                let n = stream.read(&mut buffer[..to_read]).await?;
+                let n = stream
+                    .read(&mut buffer[..to_read])
+                    .await
+                    .map_err(|_| ParseError::BadRequest)?;
                 if n == 0 {
                     break;
                 }
                 body.extend_from_slice(&buffer[..n]);
             }
 
-            return Ok(ParsedRequest { method, path, body });
+            return Ok(ParsedRequest {
+                method,
+                path,
+                host,
+                origin,
+                sec_fetch_site,
+                content_type,
+                body,
+            });
         }
 
-        if header_bytes.len() > 16384 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "HTTP headers exceed max allowed size",
-            )
-            .into());
+        if header_bytes.len() > MAX_HEADER_BYTES {
+            return Err(ParseError::BadRequest);
         }
     }
 }
@@ -398,14 +599,31 @@ fn find_header_end(bytes: &[u8]) -> Option<usize> {
     bytes.windows(4).position(|w| w == b"\r\n\r\n")
 }
 
-async fn send_cors_preflight(stream: &mut TcpStream) -> Result<(), EngineError> {
-    let headers = "HTTP/1.1 204 No Content\r\n\
-Access-Control-Allow-Origin: *\r\n\
+fn cors_headers(allowed_origin: Option<&str>) -> String {
+    match allowed_origin.filter(|origin| is_allowed_origin(Some(origin))) {
+        Some(origin) => format!(
+            "Access-Control-Allow-Origin: {origin}\r\n\
+Vary: Origin\r\n\
 Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
-Access-Control-Allow-Headers: Content-Type, Authorization\r\n\
-Access-Control-Max-Age: 86400\r\n\
-Content-Length: 0\r\n\
-Connection: close\r\n\r\n";
+Access-Control-Allow-Headers: Content-Type, X-RDM-Client\r\n"
+        ),
+        None => String::new(),
+    }
+}
+
+async fn send_cors_preflight(
+    stream: &mut TcpStream,
+    allowed_origin: Option<&str>,
+) -> Result<(), EngineError> {
+    let cors = cors_headers(allowed_origin);
+    let max_age = if cors.is_empty() {
+        ""
+    } else {
+        "Access-Control-Max-Age: 86400\r\n"
+    };
+    let headers = format!(
+        "HTTP/1.1 204 No Content\r\n{cors}{max_age}Content-Length: 0\r\nConnection: close\r\n\r\n"
+    );
 
     stream.write_all(headers.as_bytes()).await?;
     stream.flush().await?;
@@ -415,24 +633,27 @@ Connection: close\r\n\r\n";
 async fn send_json_response<T: serde::Serialize>(
     stream: &mut TcpStream,
     status_code: u16,
+    allowed_origin: Option<&str>,
     data: &T,
 ) -> Result<(), EngineError> {
     let status_text = match status_code {
         200 => "OK",
         204 => "No Content",
         400 => "Bad Request",
+        403 => "Forbidden",
         404 => "Not Found",
+        413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
         500 => "Internal Server Error",
         _ => "Status",
     };
 
     let body = serde_json::to_vec(data)?;
+    let cors = cors_headers(allowed_origin);
     let header = format!(
         "HTTP/1.1 {status_code} {status_text}\r\n\
 Content-Type: application/json\r\n\
-Access-Control-Allow-Origin: *\r\n\
-Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
-Access-Control-Allow-Headers: Content-Type, Authorization\r\n\
+{cors}\
 Content-Length: {}\r\n\
 Connection: close\r\n\r\n",
         body.len()
@@ -576,5 +797,94 @@ mod tests {
             fallback_filename_from_url("https://example.com/"),
             "download.bin"
         );
+    }
+
+    async fn send_raw_ipc(request: &str) -> String {
+        let core = Arc::new(Core::new().expect("create core"));
+        let ipc_listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ipc listener");
+        let ipc_addr = ipc_listener.local_addr().expect("ipc addr");
+        let core_srv = Arc::clone(&core);
+        let ipc_task = tokio::spawn(async move {
+            if let Ok((stream, _)) = ipc_listener.accept().await {
+                let _ = handle_connection(stream, core_srv).await;
+            }
+        });
+
+        let mut client = TcpStream::connect(ipc_addr).await.expect("connect ipc");
+        client
+            .write_all(request.as_bytes())
+            .await
+            .expect("write ipc req");
+        let mut resp_buf = Vec::new();
+        client
+            .read_to_end(&mut resp_buf)
+            .await
+            .expect("read ipc resp");
+        ipc_task.abort();
+        String::from_utf8_lossy(&resp_buf).into_owned()
+    }
+
+    #[tokio::test]
+    async fn ipc_security_rejects_bad_host_origin_content_type_and_urls() {
+        let bad_host = send_raw_ipc("GET /api/v1/ping HTTP/1.1\r\nHost: evil.com\r\n\r\n").await;
+        assert!(bad_host.contains("403 Forbidden"), "{bad_host}");
+
+        let bad_origin_options = send_raw_ipc(
+            "OPTIONS /api/v1/download HTTP/1.1\r\nHost: 127.0.0.1:9654\r\nOrigin: https://evil.com\r\n\r\n",
+        )
+        .await;
+        assert!(
+            bad_origin_options.contains("403 Forbidden"),
+            "{bad_origin_options}"
+        );
+        assert!(!bad_origin_options.contains("Access-Control-Allow-Origin: *"));
+
+        let bad_origin_post = send_raw_ipc(
+            "POST /api/v1/download HTTP/1.1\r\nHost: 127.0.0.1:9654\r\nOrigin: https://evil.com\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+        )
+        .await;
+        assert!(
+            bad_origin_post.contains("403 Forbidden"),
+            "{bad_origin_post}"
+        );
+
+        let ext_origin = send_raw_ipc(
+            "OPTIONS /api/v1/download HTTP/1.1\r\nHost: 127.0.0.1:9654\r\nOrigin: chrome-extension://abcdef\r\n\r\n",
+        )
+        .await;
+        assert!(ext_origin.contains("204 No Content"), "{ext_origin}");
+        assert!(ext_origin.contains("Access-Control-Allow-Origin: chrome-extension://abcdef"));
+        assert!(!ext_origin.contains("Access-Control-Allow-Origin: *"));
+
+        let cross_site = send_raw_ipc(
+            "GET /api/v1/ping HTTP/1.1\r\nHost: 127.0.0.1:9654\r\nSec-Fetch-Site: cross-site\r\n\r\n",
+        )
+        .await;
+        assert!(cross_site.contains("403 Forbidden"), "{cross_site}");
+
+        let bad_ctype = send_raw_ipc(
+            "POST /api/v1/download HTTP/1.1\r\nHost: 127.0.0.1:9654\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n{}",
+        )
+        .await;
+        assert!(
+            bad_ctype.contains("415 Unsupported Media Type"),
+            "{bad_ctype}"
+        );
+
+        let bad_url_payload = r#"{"url":"file:///etc/passwd"}"#;
+        let bad_url = send_raw_ipc(&format!(
+            "POST /api/v1/download HTTP/1.1\r\nHost: 127.0.0.1:9654\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{bad_url_payload}",
+            bad_url_payload.len()
+        ))
+        .await;
+        assert!(bad_url.contains("400 Bad Request"), "{bad_url}");
+
+        let bad_yt = send_raw_ipc(
+            "GET /api/v1/youtube?v=--exec=evil HTTP/1.1\r\nHost: 127.0.0.1:9654\r\n\r\n",
+        )
+        .await;
+        assert!(bad_yt.contains("400 Bad Request"), "{bad_yt}");
     }
 }
