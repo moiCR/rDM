@@ -117,6 +117,18 @@ impl CircleActionButton {
         }
     }
 
+    pub fn sync(&mut self, icon_path: &'static str, tooltip: SharedString, disabled: bool) {
+        self.icon_path = icon_path;
+        self.tooltip = Some(tooltip);
+        if self.disabled != disabled {
+            self.disabled = disabled;
+            if disabled {
+                self.interaction.set_hovered(false);
+                self.interaction.set_pressed(false);
+            }
+        }
+    }
+
     pub fn on_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Rc::new(handler));
         self

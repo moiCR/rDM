@@ -2,10 +2,11 @@ use std::time::Duration;
 
 use gpui::{prelude::FluentBuilder as _, *};
 use gpui_pages::{PageManager, router};
+use rdm_core::task::TaskStatus;
 
 use crate::{
     components::{
-        IconButton,
+        CircleActionButton, IconButton,
         morph_component::Morph,
         transition::{InteractionTransition, InteractiveState, lerp_hsla},
     },
@@ -28,6 +29,7 @@ const ANIM_DURATION: Duration = Duration::from_millis(140);
 pub struct TitleBar {
     show_sidebar_toggle: bool,
     new_download_morph: Entity<Morph>,
+    toggle_all_button: Entity<CircleActionButton>,
     search_morph: Entity<Morph>,
     filter_morph: Entity<Morph>,
     min_button: Entity<WindowControlButton>,
@@ -35,6 +37,7 @@ pub struct TitleBar {
     close_button: Entity<WindowControlButton>,
     _router_sub: Option<Subscription>,
     _filter_sub: Option<Subscription>,
+    _tasks_sub: Subscription,
 }
 
 impl TitleBar {
@@ -44,6 +47,37 @@ impl TitleBar {
         let filter_morph = DownloadsFilterModal::create_morph(cx);
         let _filter_sub =
             downloads_filter(cx).map(|filter| cx.observe(&filter, |_, _, cx| cx.notify()));
+        let tasks_model = cx.tasks_model().clone();
+        let _tasks_sub = cx.observe(&tasks_model, |_, _, cx| cx.notify());
+        let toggle_all_button = cx.new(|cx| {
+            CircleActionButton::new("downloads-toggle-all-btn", "icons/pause.svg")
+                .subtle()
+                .compact(30.0, 14.0)
+                .tooltip(cx.lang().get("filter.pause_all"))
+                .on_click(|_, cx| {
+                    let tasks_model = cx.tasks_model().clone();
+                    let (has_active, has_paused) = {
+                        let tasks = tasks_model.read(cx).tasks();
+                        let active = tasks.iter().any(|task| {
+                            matches!(
+                                task.status,
+                                TaskStatus::Downloading
+                                    | TaskStatus::Connecting
+                                    | TaskStatus::Pending
+                            )
+                        });
+                        let paused = tasks.iter().any(|task| task.status == TaskStatus::Paused);
+                        (active, paused)
+                    };
+                    tasks_model.update(cx, |model, cx| {
+                        if has_active {
+                            model.pause_all_tasks(cx);
+                        } else if has_paused {
+                            model.resume_all_tasks(cx);
+                        }
+                    });
+                })
+        });
         let min_button = cx.new(|_| {
             WindowControlButton::new(
                 "window-min",
@@ -83,6 +117,7 @@ impl TitleBar {
         Self {
             show_sidebar_toggle: true,
             new_download_morph,
+            toggle_all_button,
             search_morph,
             filter_morph,
             min_button,
@@ -90,6 +125,7 @@ impl TitleBar {
             close_button,
             _router_sub: None,
             _filter_sub,
+            _tasks_sub,
         }
     }
 
@@ -226,6 +262,33 @@ impl Render for TitleBar {
         let on_downloads_page = router(window, cx)
             .is_some_and(|manager| manager.read(cx).current_path() == "/downloads");
 
+        if on_downloads_page {
+            let (has_active, has_paused) = {
+                let tasks = cx.tasks_model().read(cx).tasks();
+                let active = tasks.iter().any(|task| {
+                    matches!(
+                        task.status,
+                        TaskStatus::Downloading | TaskStatus::Connecting | TaskStatus::Pending
+                    )
+                });
+                let paused = tasks.iter().any(|task| task.status == TaskStatus::Paused);
+                (active, paused)
+            };
+            let (icon, tooltip, disabled) = if has_active {
+                ("icons/pause.svg", cx.lang().get("filter.pause_all"), false)
+            } else if has_paused {
+                (
+                    "icons/resume.svg",
+                    cx.lang().get("filter.resume_all"),
+                    false,
+                )
+            } else {
+                ("icons/pause.svg", cx.lang().get("filter.pause_all"), true)
+            };
+            self.toggle_all_button
+                .update(cx, |btn, _| btn.sync(icon, tooltip, disabled));
+        }
+
         let left_drag = Self::drag_region(
             "titlebar-drag-left",
             is_linux,
@@ -255,78 +318,96 @@ impl Render for TitleBar {
             .text_color(text_muted)
             .child(
                 div()
+                    .flex_1()
+                    .h_full()
                     .flex()
                     .items_center()
-                    .gap_1p5()
-                    .pl(left_padding)
-                    .pr_4()
-                    .h_full()
-                    .flex_shrink_0()
-                    .children(self.show_sidebar_toggle.then(|| {
-                        IconButton::new("btn-collapse-sidebar", "icons/panel-left.svg")
-                            .tooltip(cx.lang().get("titlebar.toggle_sidebar"))
-                            .shortcut("Ctrl+B")
-                            .on_click(|_, window, cx| toggle_sidebar(window, cx))
-                    }))
-                    .child(self.new_download_morph.clone()),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .pl(left_padding)
+                            .pr_4()
+                            .h_full()
+                            .flex_shrink_0()
+                            .children(self.show_sidebar_toggle.then(|| {
+                                IconButton::new("btn-collapse-sidebar", "icons/panel-left.svg")
+                                    .tooltip(cx.lang().get("titlebar.toggle_sidebar"))
+                                    .shortcut("Ctrl+B")
+                                    .on_click(|_, window, cx| toggle_sidebar(window, cx))
+                            }))
+                            .child(self.new_download_morph.clone()),
+                    )
+                    .child(left_drag),
             )
-            .child(left_drag)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .flex_shrink_0()
+                    .when(on_downloads_page, |row| {
+                        row.child(self.toggle_all_button.clone())
+                    })
                     .child(self.search_morph.clone())
                     .when(on_downloads_page, |row| {
                         row.child(self.filter_morph.clone())
                     }),
             )
-            .child(right_drag)
-            .children(update_badge.map(|(label, is_downloading)| {
+            .child(
                 div()
-                    .id("btn-titlebar-update-badge")
+                    .flex_1()
+                    .h_full()
                     .flex()
                     .items_center()
-                    .gap_1p5()
-                    .px_2p5()
-                    .py_1()
-                    .mr_2()
-                    .rounded_full()
-                    .bg(accent.opacity(0.15))
-                    .border_1()
-                    .border_color(accent.opacity(0.35))
-                    .text_color(accent)
-                    .text_xs()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(accent.opacity(0.25)))
-                    .on_click(move |_event, window, cx| {
-                        SettingsModal::open(SettingsTab::Advanced, window, cx);
-                    })
-                    .child(
-                        svg()
-                            .path(if is_downloading {
-                                "icons/refresh.svg"
-                            } else {
-                                "icons/download.svg"
+                    .justify_end()
+                    .child(right_drag)
+                    .children(update_badge.map(|(label, is_downloading)| {
+                        div()
+                            .id("btn-titlebar-update-badge")
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .px_2p5()
+                            .py_1()
+                            .mr_2()
+                            .rounded_full()
+                            .bg(accent.opacity(0.15))
+                            .border_1()
+                            .border_color(accent.opacity(0.35))
+                            .text_color(accent)
+                            .text_xs()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(accent.opacity(0.25)))
+                            .on_click(move |_event, window, cx| {
+                                SettingsModal::open(SettingsTab::Advanced, window, cx);
                             })
-                            .size_3()
-                            .text_color(accent),
-                    )
-                    .child(label)
-            }))
-            .when(show_window_controls, |this| {
-                this.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .h_full()
-                        .flex_shrink_0()
-                        .child(self.min_button.clone())
-                        .child(self.max_button.clone())
-                        .child(self.close_button.clone()),
-                )
-            })
+                            .child(
+                                svg()
+                                    .path(if is_downloading {
+                                        "icons/refresh.svg"
+                                    } else {
+                                        "icons/download.svg"
+                                    })
+                                    .size_3()
+                                    .text_color(accent),
+                            )
+                            .child(label)
+                    }))
+                    .when(show_window_controls, |this| {
+                        this.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .h_full()
+                                .flex_shrink_0()
+                                .child(self.min_button.clone())
+                                .child(self.max_button.clone())
+                                .child(self.close_button.clone()),
+                        )
+                    }),
+            )
     }
 }
 
