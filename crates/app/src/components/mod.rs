@@ -4,6 +4,7 @@ pub mod confirm_modal;
 pub mod download_card;
 pub mod input;
 pub mod input_select;
+pub mod markdown;
 pub mod morph_component;
 pub mod option_pill;
 pub mod progress;
@@ -25,6 +26,7 @@ pub use input::{
     StepAction, TextInput,
 };
 pub use input_select::{InputSelect, InputSelectMode};
+pub use markdown::render_markdown;
 pub use morph_component::{
     LAYER_CONFIRM, LAYER_MODAL, LAYER_SELECT, Morph, MorphHandle, MorphHero, MorphHeroFrame,
     MorphMotion, MorphPlacement, MorphSurface, MorphTransition, morph_origin, smoothstep,

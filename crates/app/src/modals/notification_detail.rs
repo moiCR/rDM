@@ -9,6 +9,7 @@ use crate::{
     components::{
         Button, ButtonVariants, IconButton,
         morph_component::{MorphHandle, MorphSurface, morph_origin},
+        render_markdown,
         toaster::{NotifyType, ToasterExt},
     },
     lang::ActiveLang,
@@ -262,29 +263,7 @@ impl Render for NotificationDetailView {
                                                         ),
                                                 )
                                                 .child(Self::divider(palette))
-                                                .child(div().flex().flex_col().gap_1p5().children(
-                                                    notes.lines().map(|line| {
-                                                        let trimmed = line.trim();
-                                                        let is_heading = trimmed.starts_with('#');
-                                                        div()
-                                                            .text_xs()
-                                                            .when(is_heading, |el| {
-                                                                el.pt_1()
-                                                                    .text_sm()
-                                                                    .font_weight(FontWeight::MEDIUM)
-                                                                    .text_color(palette.text_color)
-                                                            })
-                                                            .when(!is_heading, |el| {
-                                                                el.text_color(palette.text_muted)
-                                                            })
-                                                            .child(
-                                                                trimmed
-                                                                    .trim_start_matches('#')
-                                                                    .trim()
-                                                                    .to_string(),
-                                                            )
-                                                    }),
-                                                )),
+                                                .child(render_markdown(&notes, cx)),
                                         ),
                                 ),
                         )
