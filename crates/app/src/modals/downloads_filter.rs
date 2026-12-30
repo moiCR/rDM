@@ -2,7 +2,7 @@ use gpui::*;
 
 use crate::{
     components::{
-        Button, CircleActionButton, OptionPill, Select, SelectOption, TextButton,
+        Button, CircleActionButton, Select, SelectOption, TextButton,
         morph_component::{Morph, MorphHandle, MorphPlacement, MorphSurface},
     },
     filters::{DownloadSortOrder, DownloadStatusFilter, DownloadsFilterState, downloads_filter},
@@ -14,7 +14,7 @@ use crate::{
 struct DownloadsFilterPopover {
     morph: MorphHandle,
     filter_entity: Entity<DownloadsFilterState>,
-    status_pills: Vec<(DownloadStatusFilter, Entity<OptionPill>)>,
+    status_select: Entity<Select>,
     category_select: Entity<Select>,
     sort_select: Entity<Select>,
     close_button: Entity<CircleActionButton>,
@@ -30,35 +30,23 @@ impl DownloadsFilterPopover {
         let current = filter_entity.read(cx).clone();
         let weak_self = cx.weak_entity();
 
-        let status_pills = DownloadStatusFilter::ALL
+        let status_options = DownloadStatusFilter::ALL
             .into_iter()
-            .map(|status| {
-                let label = cx.lang().get(status.label_key());
-                let entity_filter = filter_entity.clone();
-                let weak_pills = weak_self.clone();
-                let pill = cx.new(|_| {
-                    OptionPill::new(
-                        format!("filter-status-{}", status.key()),
-                        label,
-                        current.status == status,
-                    )
-                    .size(84.0, 30.0)
-                    .text_size(12.0)
-                    .on_click(move |_, cx| {
-                        entity_filter.update(cx, |state, cx| {
-                            state.status = status;
-                            cx.notify();
-                        });
-                        let _ = weak_pills.update(cx, |this, cx| {
-                            for (kind, pill) in &this.status_pills {
-                                pill.update(cx, |p, cx| p.set_selected(*kind == status, cx));
-                            }
-                        });
-                    })
-                });
-                (status, pill)
-            })
+            .map(|status| SelectOption::new(status.key(), cx.lang().get(status.label_key())))
             .collect();
+        let status_filter = filter_entity.clone();
+        let status_select = cx.new(|cx| {
+            Select::new("filter-status-select", status_options, cx)
+                .label(cx.lang().get("filter.status"))
+                .selected(current.status.key())
+                .on_change(move |value, _, cx| {
+                    let next = DownloadStatusFilter::from_key(value.as_ref());
+                    status_filter.update(cx, |state, cx| {
+                        state.status = next;
+                        cx.notify();
+                    });
+                })
+        });
 
         let mut category_options = vec![
             SelectOption::new("__all__", cx.lang().get("filter.category_all")),
@@ -130,11 +118,9 @@ impl DownloadsFilterPopover {
                     cx.notify();
                 });
                 let _ = reset_weak.update(cx, |this, cx| {
-                    for (kind, pill) in &this.status_pills {
-                        pill.update(cx, |p, cx| {
-                            p.set_selected(*kind == DownloadStatusFilter::All, cx)
-                        });
-                    }
+                    this.status_select.update(cx, |s, cx| {
+                        s.set_selected(Some(DownloadStatusFilter::All.key().into()), cx)
+                    });
                     this.category_select
                         .update(cx, |s, cx| s.set_selected(Some("__all__".into()), cx));
                     this.sort_select.update(cx, |s, cx| {
@@ -147,7 +133,7 @@ impl DownloadsFilterPopover {
         Self {
             morph,
             filter_entity,
-            status_pills,
+            status_select,
             category_select,
             sort_select,
             close_button,
@@ -156,6 +142,7 @@ impl DownloadsFilterPopover {
     }
 
     fn close_children(&self, cx: &mut App) {
+        self.status_select.update(cx, |s, cx| s.close_immediate(cx));
         self.category_select
             .update(cx, |s, cx| s.close_immediate(cx));
         self.sort_select.update(cx, |s, cx| s.close_immediate(cx));
@@ -196,26 +183,7 @@ impl Render for DownloadsFilterPopover {
                     )
                     .child(self.close_button.clone()),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(muted)
-                            .child(cx.lang().get("filter.status")),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1p5()
-                            .children(self.status_pills.iter().map(|(_, pill)| pill.clone())),
-                    ),
-            )
+            .child(self.status_select.clone())
             .child(self.category_select.clone())
             .child(self.sort_select.clone())
             .child(div().h(px(1.0)).w_full().bg(border).opacity(0.6))

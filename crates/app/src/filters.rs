@@ -32,6 +32,16 @@ impl DownloadStatusFilter {
         }
     }
 
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "active" => Self::Active,
+            "paused" => Self::Paused,
+            "completed" => Self::Completed,
+            "failed" => Self::Failed,
+            _ => Self::All,
+        }
+    }
+
     pub fn label_key(self) -> &'static str {
         match self {
             Self::All => "filter.status_all",
