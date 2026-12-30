@@ -341,6 +341,18 @@ impl CommandPalettePopover {
                 "downloads folder speed connections proxy headers cookies",
             ),
             (
+                "set-categories",
+                cx.lang().get("settings.categories"),
+                SettingsTab::Categories,
+                "categories categorias carpetas extensions extensiones auto",
+            ),
+            (
+                "set-scheduler",
+                cx.lang().get("settings.scheduler"),
+                SettingsTab::Scheduler,
+                "scheduler programador horario timer shutdown apagar",
+            ),
+            (
                 "set-appearance",
                 cx.lang().get("settings.appearance"),
                 SettingsTab::Appearance,
