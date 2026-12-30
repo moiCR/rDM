@@ -1,27 +1,28 @@
 ---
 import { Image } from 'astro:assets';
 import PlatformIcon from './PlatformIcon.astro';
-import { currentVersion } from '../data/downloads';
+import { currentVersion, releasePage } from '../data/downloads';
 import { showcaseSlides } from '../data/showcase';
 ---
 
 <section class="page-width pt-12 pb-16 md:pt-16 md:pb-24" aria-labelledby="hero-title">
   <div class="mx-auto flex max-w-3xl flex-col items-center text-center">
-    <div class="reveal inline-flex items-center gap-2 rounded-full border border-border bg-surface px-3.5 py-1.5 text-xs text-body">
-      <span class="status-dot-pulse size-2 rounded-full bg-completed" aria-hidden="true"></span>
-      <span>Engine Ready</span>
-      <span class="text-border-strong" aria-hidden="true">·</span>
-      <span class="font-medium text-primary-text" data-release-version>{currentVersion}</span>
-      <span class="text-border-strong" aria-hidden="true">·</span>
-      <span class="text-muted">Rust + GPUI</span>
-    </div>
+    <a
+      href={releasePage}
+      target="_blank"
+      rel="noopener noreferrer"
+      class="rdm-pill-btn reveal h-8 px-3.5 text-xs font-medium text-primary-text"
+    >
+      <span data-release-version>{currentVersion}</span>
+      <span class="text-muted" aria-hidden="true">↗</span>
+    </a>
 
     <h1
       id="hero-title"
       class="reveal mt-7 text-[clamp(42px,6.2vw,78px)] font-semibold leading-[1.03] tracking-[-0.045em] text-primary-text"
       style="--reveal-delay: 60ms;"
     >
-      Downloads that move<br />at <span class="text-accent">full speed.</span>
+      Downloads that move<br />at <span class="font-script text-[1.16em] font-semibold tracking-normal text-accent">full speed.</span>
     </h1>
 
     <p

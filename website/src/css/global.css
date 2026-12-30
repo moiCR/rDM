@@ -22,6 +22,34 @@
   font-display: swap;
 }
 
+@font-face {
+  font-family: 'Dancing Script';
+  src: url('../../public/fonts/DancingScript-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Dancing Script';
+  src: url('../../public/fonts/DancingScript-Medium.ttf') format('truetype');
+  font-weight: 500;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Dancing Script';
+  src: url('../../public/fonts/DancingScript-SemiBold.ttf') format('truetype');
+  font-weight: 600;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Dancing Script';
+  src: url('../../public/fonts/DancingScript-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
   --rdm-bg: #070708;
@@ -78,6 +106,7 @@ html[data-theme='light'] {
 
 @theme {
   --font-sans: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+  --font-script: 'Dancing Script', cursive;
   --color-background: var(--rdm-bg);
   --color-surface: var(--rdm-surface);
   --color-elevated: var(--rdm-surface-elevated);

@@ -530,7 +530,44 @@ function initRevealAndSpotlight() {
   }
 }
 
+function initScrollDock() {
+  const island = document.querySelector<HTMLElement>('[data-nav-island]');
+  if (!island) return;
+  const docks = Array.from(island.querySelectorAll<HTMLElement>('[data-nav-dock]'));
+  if (docks.length === 0) return;
+
+  const measure = () => {
+    const wasScrolled = island.dataset.scrolled;
+    const contentWidth = docks.reduce((total, dock) => total + dock.scrollWidth, 0);
+    const merged = Math.min(island.parentElement?.clientWidth ?? 1240, contentWidth + 40);
+    island.style.setProperty('--nav-merged-w', `${Math.ceil(merged)}px`);
+    island.dataset.scrolled = wasScrolled ?? 'false';
+  };
+
+  let ticking = false;
+  const update = () => {
+    ticking = false;
+    island.dataset.scrolled = window.scrollY > 36 ? 'true' : 'false';
+  };
+
+  measure();
+  update();
+  document.fonts?.ready.then(measure);
+  window.addEventListener('resize', measure, { passive: true });
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (!ticking) {
+        ticking = true;
+        requestAnimationFrame(update);
+      }
+    },
+    { passive: true },
+  );
+}
+
 initTheme();
+initScrollDock();
 initHeroTabs();
 initLightbox();
 initCommandPalette();

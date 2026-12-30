@@ -31,7 +31,7 @@ const securityBadges = [
     <div>
       <span class="text-[11px] font-medium tracking-[0.14em] text-accent uppercase">Built different</span>
       <h2 id="features-title" class="mt-2 text-3xl font-semibold tracking-[-0.035em] text-primary-text md:text-4xl">
-        Every control, right where you expect it.
+        Every control, right where <span class="font-script text-[1.18em] font-semibold tracking-normal text-accent">you expect it.</span>
       </h2>
     </div>
     <p class="max-w-sm text-xs leading-relaxed text-muted md:text-sm">
@@ -217,15 +217,14 @@ const securityBadges = [
     <article class="rdm-card reveal p-6 md:col-span-12 md:p-7" style="--reveal-delay: 120ms;">
       <div class="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <span class="text-[11px] font-medium tracking-[0.1em] text-completed uppercase">Hardened by default</span>
+          <span class="text-[11px] font-medium tracking-[0.1em] text-accent uppercase">Hardened by default</span>
           <h3 class="mt-1 text-lg font-semibold tracking-tight text-primary-text">
             Security built into every layer of the transfer pipeline
           </h3>
         </div>
         <div class="flex flex-wrap gap-2">
           {securityBadges.map((badge) => (
-            <span class="inline-flex items-center gap-1.5 rounded-full border border-border bg-input-background px-3 py-1.5 text-[11px] font-medium text-body">
-              <span class="size-1.5 rounded-full bg-completed" aria-hidden="true"></span>
+            <span class="inline-flex items-center rounded-full border border-border bg-input-background px-3 py-1.5 text-[11px] font-medium text-body">
               {badge}
             </span>
           ))}
